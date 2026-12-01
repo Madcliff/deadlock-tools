@@ -25,7 +25,21 @@ TOOLS = {
 }
 
 
+def safe_output():
+    """Never crash on a character the console cannot show. A Windows console (cp1252) cannot encode e.g. "→", and
+    printing one raised UnicodeEncodeError: `DeadlockTools.exe weapons -h` failed in 0.6.3-0.6.4. Such characters are
+    printed as "?" instead; the encoding itself is left alone so the editor still reads tool output as before."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def main(argv=None):
+    safe_output()
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__.strip())
