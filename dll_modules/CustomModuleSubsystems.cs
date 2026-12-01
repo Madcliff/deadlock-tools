@@ -22,6 +22,51 @@ public sealed class CustomModuleSubsystems : MonoBehaviour
     public const int ModuleSquadronReplacement = 4;
     public const int ModuleMagazineCapacity = 5;
 
+    public const int InstantPlatingAmount = 6;
+    public const int EmpRadius = 7;
+    public const int EmpDamage = 8;
+    public const int TargetedEmpRange = 9;
+    public const int TargetedEmpRadius = 10;
+    public const int TargetedEmpDamage = 11;
+    public const int VortexRange = 12;
+    public const int VortexRadius = 13;
+    public const int VortexPull = 14;
+    public const int VortexDamage = 15;
+    public const int HullDroneRepair = 16;
+    public const int ArmourDroneRepair = 17;
+    public const int JammingRange = 18;
+    public const int DeployPlatingRate = 19;
+    public const int DeployPlatingRange = 20;
+    public const int MiniJumpHorizontal = 21;
+    public const int MiniJumpVertical = 22;
+    public const int StealthRecharge = 23;
+    public const int AuguryUses = 24;
+    public const int RelayJumpDelay = 25;
+    public const int TurnaroundFraction = 26;
+    public const int CoordinatedReloadReduction = 27;
+    public const int LearningEvade = 28;
+    public const int RSpamRange = 29;
+    public const int TargetedResupplyRange = 30;
+    public const int TechnicalBoost = 31;
+    public const int MarineReinforcement = 32;
+
+    public static float Scale(float value, Component module, int stat)
+    {
+        float percent;
+        if (!TryPercent(module, stat, out percent)) return value;
+        float scaled = value * (percent / 100f);
+        return stat == TurnaroundFraction ? Mathf.Clamp01(scaled) : scaled;
+    }
+
+    public static int ScaleCount(int value, Component module, int stat)
+    {
+        float percent;
+        if (!TryPercent(module, stat, out percent)) return value;
+        double scaled = value * (double)percent / 100.0;
+        return (int)System.Math.Min(int.MaxValue, System.Math.Max(stat == RelayJumpDelay ? 1 : 0,
+            System.Math.Round(scaled)));
+    }
+
     private const int SourceCount = 7;
 
     [SerializeField] public int[] modules = new int[0];

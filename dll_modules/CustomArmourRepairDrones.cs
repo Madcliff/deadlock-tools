@@ -62,7 +62,11 @@ public sealed class CustomArmourRepairDrones : MonoBehaviour
 
     public static float ApplyRepair(ShipInfo target, float amount, bool first, bool second, HullRepairDrone drone)
     {
-        if (!UsesArmour(DroneModule.GetValue(drone) as HullRepairModule))
+        var module = DroneModule.GetValue(drone) as HullRepairModule;
+        bool repairsArmour = UsesArmour(module);
+        amount = CustomModuleSubsystems.Scale(amount, module, repairsArmour
+            ? CustomModuleSubsystems.ArmourDroneRepair : CustomModuleSubsystems.HullDroneRepair);
+        if (!repairsArmour)
             return (float)RepairHull.Invoke(target, new object[] { amount, first, second });
         ArmourInfo armour;
         float[] current, maximum;

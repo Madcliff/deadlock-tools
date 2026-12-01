@@ -47,12 +47,13 @@ public sealed class CustomInstantPlatingModule : EventReceiverBehaviour, GFHJMNJ
         if (extra == null || extra.Length < 6)
             return false;
 
-        bool changed = Add(armour, PPMHACCLPHE.Port, portPlating);
-        changed |= Add(armour, PPMHACCLPHE.Starboard, starboardPlating);
-        changed |= Add(armour, PPMHACCLPHE.Fore, forePlating);
-        changed |= Add(armour, PPMHACCLPHE.Aft, aftPlating);
-        changed |= Add(armour, PPMHACCLPHE.Top, dorsalPlating);
-        changed |= Add(armour, PPMHACCLPHE.Bottom, ventralPlating);
+        float factor = CustomModuleSubsystems.Factor(this, CustomModuleSubsystems.InstantPlatingAmount);
+        bool changed = Add(armour, PPMHACCLPHE.Port, portPlating * factor);
+        changed |= Add(armour, PPMHACCLPHE.Starboard, starboardPlating * factor);
+        changed |= Add(armour, PPMHACCLPHE.Fore, forePlating * factor);
+        changed |= Add(armour, PPMHACCLPHE.Aft, aftPlating * factor);
+        changed |= Add(armour, PPMHACCLPHE.Top, dorsalPlating * factor);
+        changed |= Add(armour, PPMHACCLPHE.Bottom, ventralPlating * factor);
         if (changed) lastAppliedRound = round;
         return changed;
     }

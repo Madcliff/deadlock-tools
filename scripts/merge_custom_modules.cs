@@ -101,6 +101,114 @@ static class MergePrototype
         return target.ImportReference(method);
     }
 
+    static void FixMissileSalvoCancellation(ModuleDefinition module)
+    {
+        var executor = module.Types.Single(t => t.Name == "MOJBPAOMBKP");
+        var cancel = executor.Methods.Single(m => m.Name == "Cancel");
+        if (cancel.Body.Instructions.Any(i => i.Operand is MethodReference call &&
+            call.DeclaringType.Name == "ShipInfo" && call.Name == "SetFiringMissiles"))
+            return;
+        if (cancel.Body.Instructions.Count != 1 || cancel.Body.Instructions[0].OpCode != OpCodes.Ret)
+            throw new InvalidOperationException("unexpected missile executor cancellation body");
+
+        var tick = executor.Methods.Single(m => m.Name == "Tick");
+        var complete = tick.Body.Instructions.Single(i => i.Operand is MethodReference call &&
+            call.DeclaringType.Name == executor.Name && call.Name == "set_Complete");
+        var finish = tick.Body.Instructions.SkipWhile(i => i != complete.Previous.Previous)
+            .TakeWhile(i => i.OpCode != OpCodes.Ret).ToList();
+        if (!finish.Any(i => i.Operand is MethodReference call &&
+            call.DeclaringType.Name == "ShipInfo" && call.Name == "SetFiringMissiles"))
+            throw new InvalidOperationException("could not find the missile executor completion path");
+
+        // Finish unfinished salvos exactly as Tick does, without launching the remaining missiles.
+        var il = cancel.Body.GetILProcessor();
+        var ret = cancel.Body.Instructions[0];
+        il.InsertBefore(ret, Instruction.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(ret, Instruction.Create(OpCodes.Call, executor.Methods.Single(m => m.Name == "get_Complete")));
+        il.InsertBefore(ret, Instruction.Create(OpCodes.Brtrue, ret));
+        foreach (var source in finish)
+        {
+            if (source.Operand is Instruction || source.Operand is Instruction[] ||
+                source.Operand is VariableDefinition || source.Operand is ParameterDefinition)
+                throw new InvalidOperationException("missile executor completion depends on Tick state");
+            var instruction = Instruction.Create(OpCodes.Nop);
+            instruction.OpCode = source.OpCode;
+            instruction.Operand = source.Operand;
+            il.InsertBefore(ret, instruction);
+        }
+        Console.WriteLine("Release unfinished missile salvo slots at round end");
+    }
+
+    static void FitMercurySalvoToRound(ModuleDefinition module)
+    {
+        var executor = module.Types.Single(t => t.Name == "MOJBPAOMBKP");
+        if (executor.Methods.Any(m => m.Name == "FitMercurySalvoDelay")) return;
+
+        var launch = executor.Methods.Single(m => m.Name == "HNJIGCHJDII");
+        var delayStore = launch.Body.Instructions.Single(i => i.OpCode == OpCodes.Stfld &&
+            i.Previous.Operand is FieldReference field && field.Name == "DelayBetweenMissilesInTicks");
+        var ship = module.Types.Single(t => t.Name == "ShipInfo");
+        var simulation = module.Types.Single(t => t.FullName == "BlackLab.WEGO.BattleSimulation");
+        var roundLength = simulation.Methods.Single(m => m.Name == "get_TicksPerRound");
+        var tick = simulation.Methods.Single(m => m.Name == "get_TickNo");
+        var battle = module.Types.Single(t => t.Name == "BattleManager");
+        var delay = new MethodDefinition("FitMercurySalvoDelay",
+            MethodAttributes.Private | MethodAttributes.Static, module.TypeSystem.Int32);
+        delay.Parameters.Add(new ParameterDefinition("normalDelay", ParameterAttributes.None, module.TypeSystem.Int32));
+        delay.Parameters.Add(new ParameterDefinition("salvo", ParameterAttributes.None, executor));
+        executor.Methods.Add(delay);
+        var il = delay.Body.GetILProcessor();
+        var unchanged = Instruction.Create(OpCodes.Ldarg_0);
+        var remaining = new VariableDefinition(module.TypeSystem.Int32);
+        delay.Body.Variables.Add(remaining);
+        // This runs after a missile launches, before the executor decrements its shot count.
+        // The current tick is already used, leaving roundLength - 1 - currentTick for future launches.
+        foreach (var instruction in new[] {
+            Instruction.Create(OpCodes.Ldarg_1),
+            Instruction.Create(OpCodes.Call, executor.Methods.Single(m => m.Name == "get_Ship")),
+            Instruction.Create(OpCodes.Ldfld, ship.Fields.Single(f => f.Name == "ShipType")),
+            Instruction.Create(OpCodes.Ldc_I4, 206), // ColonialBattleshipMercuryMK2
+            Instruction.Create(OpCodes.Bne_Un, unchanged),
+            Instruction.Create(OpCodes.Ldarg_1),
+            Instruction.Create(OpCodes.Ldfld, executor.Fields.Single(f => f.Name == "DAMIFMGEHDL")),
+            Instruction.Create(OpCodes.Ldc_I4_1),
+            Instruction.Create(OpCodes.Sub),
+            Instruction.Create(OpCodes.Stloc, remaining),
+            Instruction.Create(OpCodes.Ldloc, remaining),
+            Instruction.Create(OpCodes.Ldc_I4_0),
+            Instruction.Create(OpCodes.Ble, unchanged),
+            Instruction.Create(OpCodes.Ldarg_1),
+            Instruction.Create(OpCodes.Ldfld, executor.Fields.Single(f => f.Name == "MOFBMPAEICL")),
+            Instruction.Create(OpCodes.Callvirt, battle.Methods.Single(m => m.Name == "get_BattleSimulation")),
+            Instruction.Create(OpCodes.Callvirt, roundLength),
+            Instruction.Create(OpCodes.Ldc_I4_1),
+            Instruction.Create(OpCodes.Sub),
+            Instruction.Create(OpCodes.Call, tick),
+            Instruction.Create(OpCodes.Sub),
+            Instruction.Create(OpCodes.Ldloc, remaining),
+            Instruction.Create(OpCodes.Div),
+            Instruction.Create(OpCodes.Ldc_I4_1),
+            Instruction.Create(OpCodes.Call, module.ImportReference(typeof(Math).GetMethod("Max", new[] { typeof(int), typeof(int) }))),
+            Instruction.Create(OpCodes.Ldarg_0),
+            Instruction.Create(OpCodes.Call, module.ImportReference(typeof(Math).GetMethod("Min", new[] { typeof(int), typeof(int) }))),
+            Instruction.Create(OpCodes.Ret),
+            unchanged,
+            Instruction.Create(OpCodes.Ret)
+        })
+            il.Append(instruction);
+
+        var launchIl = launch.Body.GetILProcessor();
+        launchIl.InsertBefore(delayStore, Instruction.Create(OpCodes.Ldarg_0));
+        launchIl.InsertBefore(delayStore, Instruction.Create(OpCodes.Call, delay));
+        // The insertion extends branches crossing the delay assignment.
+        var longBranches = typeof(OpCodes).GetFields().Where(f => f.FieldType == typeof(OpCode))
+            .Select(f => (OpCode)f.GetValue(null)).Where(op => op.OperandType == OperandType.InlineBrTarget)
+            .ToDictionary(op => op.Name);
+        foreach (var branch in launch.Body.Instructions.Where(i => i.OpCode.OperandType == OperandType.ShortInlineBrTarget))
+            branch.OpCode = longBranches[branch.OpCode.Name.Substring(0, branch.OpCode.Name.Length - 2)];
+        Console.WriteLine("Fit Mercury Mk II salvo cadence to remaining round ticks");
+    }
+
     static void InjectMagazineCapacityHooks(ModuleDefinition module, TypeDefinition capacityType)
     {
         var shipInfo = module.Types.Single(t => t.Name == "ShipInfo");
@@ -409,8 +517,84 @@ static class MergePrototype
 
     static void InjectCommanderStatModifierHooks(ModuleDefinition module, TypeDefinition helper)
     {
+        var posture = module.Types.Single(t => t.Name == "Posture");
+        var ship = posture.Fields.Single(f => f.Name == "NLMPABLKJHE" && f.FieldType.Name == "ShipInfo");
+        var mitigate = helper.Methods.Single(m => m.Name == "MitigatePosturePenalty");
+        var longBranches = typeof(OpCodes).GetFields().Where(f => f.FieldType == typeof(OpCode))
+            .Select(f => (OpCode)f.GetValue(null)).Where(op => op.OperandType == OperandType.InlineBrTarget)
+            .ToDictionary(op => op.Name);
+        foreach (var method in posture.Methods.Where(m => m.HasBody))
+        {
+            var sites = method.Body.Instructions.Where(i => i.Operand is MethodReference call &&
+                call.Name == "ApplyCommand" && call.DeclaringType.Name == "SubSystemBase" &&
+                !(i.Previous.Operand is MethodReference previous && previous.FullName == mitigate.FullName)).ToArray();
+            if (sites.Length == 0) continue;
+            var il = method.Body.GetILProcessor();
+            foreach (var site in sites)
+            {
+                // Keep branches targeting ApplyCommand on the mitigation path.
+                var applyCommand = Instruction.Create(site.OpCode, (MethodReference)site.Operand);
+                site.OpCode = OpCodes.Ldarg_0;
+                site.Operand = null;
+                var loadShip = Instruction.Create(OpCodes.Ldfld, ship);
+                var reduce = Instruction.Create(OpCodes.Call, mitigate);
+                il.InsertAfter(site, loadShip);
+                il.InsertAfter(loadShip, reduce);
+                il.InsertAfter(reduce, applyCommand);
+            }
+            foreach (var branch in method.Body.Instructions.Where(i => i.OpCode.OperandType == OperandType.ShortInlineBrTarget))
+                branch.OpCode = longBranches[branch.OpCode.Name.Substring(0, branch.OpCode.Name.Length - 2)];
+        }
         InjectCommanderTyliumHook(module, helper);
+        var report = module.Types.Single(t => t.Name == "TyliumReportPanel");
+        var includeIncome = helper.Methods.Single(m => m.Name == "IncludeQuorumIncome");
+        var incomeFilters = report.Methods.Where(m => m.HasBody && m.Body.Instructions.Any(i =>
+            i.Operand is FieldReference field && field.Name == "incomeTotalLabel" && i.OpCode == OpCodes.Ldfld))
+            .SelectMany(m => m.Body.Instructions).Where(i =>
+                i.OpCode == OpCodes.Ldfld && i.Operand is FieldReference field &&
+                field.Name == "FDINMFBDPPG" && field.DeclaringType.Name == "LDANOEBJPPF" &&
+                i.Next.OpCode.FlowControl == FlowControl.Cond_Branch).ToList();
+        foreach (var filter in incomeFilters)
+        {
+            filter.OpCode = OpCodes.Call;
+            filter.Operand = includeIncome;
+        }
+
         var commander = module.Types.Single(t => t.Name == "FleetCommander");
+        var fleetStrength = commander.Methods.Single(m => m.Name == "ApplyFleetGroupSpecialisation");
+        var crossTraining = helper.Methods.Single(m => m.Name == "ApplyCrossTraining");
+        var clearCrossTraining = helper.Methods.Single(m => m.Name == "ClearCrossTraining");
+        if (!fleetStrength.Body.Instructions.Any(i => i.Operand is MethodReference call &&
+            call.FullName == crossTraining.FullName))
+        {
+            var il = fleetStrength.Body.GetILProcessor();
+            var first = fleetStrength.Body.Instructions[0];
+            var clamp = fleetStrength.Body.Instructions.Single(i => i.Operand is MethodReference call &&
+                call.Name == "Clamp" && call.DeclaringType.FullName == "UnityEngine.Mathf");
+            var limit = clamp.Previous;
+            il.InsertBefore(first, Instruction.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, Instruction.Create(OpCodes.Call, clearCrossTraining));
+            var finish = fleetStrength.Body.Instructions.Last();
+            if (finish.OpCode != OpCodes.Ret) throw new InvalidOperationException("unexpected Fleet Strength return");
+            finish.OpCode = OpCodes.Ldarg_0;
+            var newLimit = Instruction.Create(OpCodes.Nop);
+            newLimit.OpCode = limit.OpCode;
+            newLimit.Operand = limit.Operand;
+            il.Append(newLimit);
+            il.Append(Instruction.Create(OpCodes.Call, crossTraining));
+            il.Append(Instruction.Create(OpCodes.Ret));
+
+            var removals = commander.Methods.Where(m => m.HasBody && m.Body.Instructions.Any(i =>
+                i.Operand is MethodReference call && call.Name == "RemoveStrength" &&
+                call.DeclaringType.Name == "SubSystemBase"));
+            foreach (var removal in removals)
+            {
+                var removeIl = removal.Body.GetILProcessor();
+                var start = removal.Body.Instructions[0];
+                removeIl.InsertBefore(start, Instruction.Create(OpCodes.Ldarg_0));
+                removeIl.InsertBefore(start, Instruction.Create(OpCodes.Call, clearCrossTraining));
+            }
+        }
         var apply = helper.Methods.Single(m => m.Name == "Apply" && m.Parameters.Count == 3);
         var methods = new[] {
             new { Name = "CalculateFlagshipPercentageBonus", Count = 2 },
@@ -494,7 +678,58 @@ static class MergePrototype
                 method.Body.MaxStackSize = Math.Max(method.Body.MaxStackSize, 4);
             }
         }
-        Console.WriteLine("Injected module subsystem drivers into Hull Resin / Munition Factory (" + wrapped + " call(s))");
+        var statFields = new[] {
+            new { Type = "Jammer", Member = "jamRange", Stat = "JammingRange", Integer = false },
+            new { Type = "DeployPlatingModule", Member = "platingDeploymentRate", Stat = "DeployPlatingRate", Integer = false },
+            new { Type = "DeployPlatingModule", Member = "deployRange", Stat = "DeployPlatingRange", Integer = false },
+            new { Type = "MiniJumpAgent", Member = "jumpRangeHorizontal", Stat = "MiniJumpHorizontal", Integer = false },
+            new { Type = "MiniJumpAgent", Member = "jumpRangeVertical", Stat = "MiniJumpVertical", Integer = false },
+            new { Type = "StealthModule", Member = "get_StealthRechargeRate", Stat = "StealthRecharge", Integer = false },
+            new { Type = "PredictiveAuguryModule", Member = "maxAmmunition", Stat = "AuguryUses", Integer = true },
+            new { Type = "RelayOrderModule", Member = "jumpRounds", Stat = "RelayJumpDelay", Integer = true },
+            new { Type = "TurnaroundRepairBayModule", Member = "fullRepairPercent", Stat = "TurnaroundFraction", Integer = false },
+            new { Type = "CoordinatedReloadModule", Member = "munitionCooldownReduction", Stat = "CoordinatedReloadReduction", Integer = true },
+            new { Type = "MachineLearningMatrixModule", Member = "evadePerHit", Stat = "LearningEvade", Integer = false },
+            new { Type = "RSpamModule", Member = "range", Stat = "RSpamRange", Integer = false },
+            new { Type = "ResupplyMunitionModule", Member = "deployRange", Stat = "TargetedResupplyRange", Integer = false },
+            new { Type = "JuryRigBoosterModule", Member = "boostValue", Stat = "TechnicalBoost", Integer = false },
+            new { Type = "ReinforcementModule", Member = "marinesPerRaptor", Stat = "MarineReinforcement", Integer = true }
+        };
+        var longBranches = typeof(OpCodes).GetFields().Where(f => f.FieldType == typeof(OpCode))
+            .Select(f => (OpCode)f.GetValue(null)).Where(op => op.OperandType == OperandType.InlineBrTarget)
+            .ToDictionary(op => op.Name);
+        foreach (var entry in statFields)
+        {
+            var scale = helper.Methods.Single(m => m.Name == (entry.Integer ? "ScaleCount" : "Scale"));
+            int stat = (int)helper.Fields.Single(f => f.Name == entry.Stat).Constant;
+            var type = module.Types.Single(t => t.Name == entry.Type);
+            foreach (var method in type.Methods.Where(m => m.HasBody && !m.IsStatic))
+            {
+                var reads = method.Body.Instructions.Where(i =>
+                    (i.OpCode == OpCodes.Ldfld && i.Previous.OpCode == OpCodes.Ldarg_0 &&
+                        i.Operand is FieldReference field && field.Name == entry.Member &&
+                        field.DeclaringType.Name == entry.Type) ||
+                    (entry.Stat == "StealthRecharge" && i.Operand is MethodReference call &&
+                        (call.Name == entry.Member && call.DeclaringType.Name == "TechLab" ||
+                         call.Name == "Recharge" && call.DeclaringType.Name == "CustomStealthFallback"))).ToArray();
+                if (reads.Length == 0) continue;
+                var il = method.Body.GetILProcessor();
+                foreach (var read in reads)
+                {
+                    if (read.Next?.Next?.Next?.Operand is MethodReference call && call.FullName == scale.FullName)
+                        continue;
+                    var owner = Instruction.Create(OpCodes.Ldarg_0);
+                    var code = Instruction.Create(OpCodes.Ldc_I4, stat);
+                    il.InsertAfter(read, owner);
+                    il.InsertAfter(owner, code);
+                    il.InsertAfter(code, Instruction.Create(OpCodes.Call, scale));
+                    wrapped++;
+                }
+                foreach (var branch in method.Body.Instructions.Where(i => i.OpCode.OperandType == OperandType.ShortInlineBrTarget))
+                    branch.OpCode = longBranches[branch.OpCode.Name.Substring(0, branch.OpCode.Name.Length - 2)];
+            }
+        }
+        Console.WriteLine("Injected module subsystem drivers into native ability stats (" + wrapped + " call(s))");
     }
 
     static void InjectSubsystemModifierHooks(ModuleDefinition module, TypeDefinition helper)
@@ -628,11 +863,28 @@ static class MergePrototype
             i.Operand is MethodReference call && call.Name == "Clamp" &&
             call.DeclaringType.FullName == "UnityEngine.Mathf");
         SetComponentBoostLimit(clamp.Previous, limit, OpCodes.Ldc_I4_5);
+        var crossTraining = apply.Body.Instructions.SingleOrDefault(i => i.Operand is MethodReference call &&
+            call.Name == "ApplyCrossTraining" && call.DeclaringType.Name == "CustomCommanderStatModifiers");
+        if (crossTraining != null)
+            SetComponentBoostLimit(crossTraining.Previous, limit, OpCodes.Ldc_I4_5);
     }
 
     static void InjectCommanderAbilityLevelHooks(ModuleDefinition module, TypeDefinition helper)
     {
         var tree = module.Types.Single(t => t.Name == "OPHEFGLELFC");
+        var migration = module.Types.Single(t => t.Name == "CampaignManager").Methods.Single(m =>
+            m.Name == "CLCLBJDPLDP" && m.Parameters.Count == 1 &&
+            m.Parameters[0].ParameterType.Name == "CommanderData");
+        var keepsCharismatic = helper.Methods.Single(m => m.Name == "CicOffersCharismatic");
+        if (!migration.Body.Instructions.Any(i => i.Operand is MethodReference call &&
+            call.FullName == keepsCharismatic.FullName))
+        {
+            var first = migration.Body.Instructions[0];
+            var migrationIl = migration.Body.GetILProcessor();
+            migrationIl.InsertBefore(first, Instruction.Create(OpCodes.Call, keepsCharismatic));
+            migrationIl.InsertBefore(first, Instruction.Create(OpCodes.Brfalse, first));
+            migrationIl.InsertBefore(first, Instruction.Create(OpCodes.Ret));
+        }
         var ranks = tree.Fields.Single(f => f.Name == "DCJDOFBHDJA");
         var getRank = helper.Methods.Single(m => m.Name == "GetUnlockRank" && m.Parameters.Count == 3);
         var offers = tree.Methods.Single(m => m.Name == "JABBOLKFKOL" && m.Parameters.Count == 2);
@@ -654,6 +906,33 @@ static class MergePrototype
             lookup.OpCode = OpCodes.Call;
             lookup.Operand = findSkill;
         }
+        var commandDisplay = helper.Methods.Single(m => m.Name == "GetCommandSkillDisplay");
+        var commandLookups = widget.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+            .Where(i => (i.OpCode == OpCodes.Ldelem_Any && i.Operand is TypeReference type &&
+                type.FullName == "CommandSkill") || (i.Operand is MethodReference call &&
+                call.FullName == commandDisplay.FullName)).ToList();
+        if (commandLookups.Count == 0) throw new InvalidOperationException("could not find the command skill widget lookup");
+        foreach (var lookup in commandLookups)
+        {
+            lookup.OpCode = OpCodes.Call;
+            lookup.Operand = commandDisplay;
+        }
+        var deployment = module.Types.Single(t => t.Name == "FleetGroupCommanderWidget");
+        var setDeploymentTitle = helper.Methods.Single(m => m.Name == "SetDeploymentCommanderTitle");
+        var deploymentTitles = deployment.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+            .Where(i => i.Operand is MethodReference call &&
+                ((call.DeclaringType.FullName == "UnityEngine.UI.Text" && call.Name == "set_text" &&
+                  i.Previous.Operand is MethodReference formatter && formatter.Name == "JNEADLIDBOO" &&
+                  formatter.DeclaringType.Name == "OPHEFGLELFC") || call.FullName == setDeploymentTitle.FullName))
+            .ToArray();
+        if (deploymentTitles.Length == 0)
+            throw new InvalidOperationException("could not find the deployment commander title");
+        foreach (var title in deploymentTitles)
+        {
+            title.OpCode = OpCodes.Call;
+            title.Operand = setDeploymentTitle;
+        }
+
         var panel = module.Types.Single(t => t.Name == "CommanderInfoPanel");
         var awake = panel.Methods.Single(m => m.Name == "Awake" && m.Parameters.Count == 0);
         var scroll = helper.Methods.Single(m => m.Name == "ConfigureSkillsScroll");
@@ -668,6 +947,64 @@ static class MergePrototype
             il.InsertBefore(ret, Instruction.Create(OpCodes.Call, scroll));
         }
         var promotion = module.Types.Single(t => t.Name == "PromotionSelectWidget");
+        var treeRow = helper.Methods.Single(m => m.Name == "GetTreeRow");
+        var placement = promotion.Methods.Single(m => m.Name == "PJOOHKHGGFA" &&
+            m.Parameters.Count == 2 && m.Body.Instructions.Any(i => i.Operand is FieldReference f &&
+                f.Name == "captainSkillWidgetList"));
+        var captainList = placement.Body.Instructions.Single(i => i.Operand is FieldReference f &&
+            f.Name == "captainSkillWidgetList");
+        var rowLookup = captainList.Next.Next.Next.Next;
+        if (!(rowLookup.Operand is MethodReference rowMethod) ||
+            (rowMethod.Name != "IOFKMKOBDJO" && rowMethod.Name != "GetTreeRow"))
+            throw new InvalidOperationException("could not find the captain skill display row");
+        rowLookup.OpCode = OpCodes.Call;
+        rowLookup.Operand = treeRow;
+
+        var orderRows = helper.Methods.Single(m => m.Name == "OrderTreeRows");
+        foreach (var render in promotion.Methods.Where(m => m.HasBody))
+        {
+            var nodesCall = render.Body.Instructions.FirstOrDefault(i => i.Operand is MethodReference m &&
+                m.DeclaringType == tree && m.Name == nodes.Name);
+            if (nodesCall == null || nodesCall.Next.Operand is MethodReference ordered && ordered.Name == orderRows.Name)
+                continue;
+            render.Body.GetILProcessor().InsertAfter(nodesCall, Instruction.Create(OpCodes.Call, orderRows));
+        }
+        var configure = promotion.Methods.Single(m => m.Name == "Configure" && m.Parameters.Count == 2);
+        var clearRespec = helper.Methods.Single(m => m.Name == "ClearRespecForTree");
+        if (!configure.Body.Instructions.Any(i => i.Operand is MethodReference call &&
+            call.FullName == clearRespec.FullName))
+        {
+            var first = configure.Body.Instructions[0];
+            var il = configure.Body.GetILProcessor();
+            il.InsertBefore(first, Instruction.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, Instruction.Create(OpCodes.Call, clearRespec));
+        }
+        var placeRespec = helper.Methods.Single(m => m.Name == "PlaceRespecButton");
+        var placementCall = configure.Body.Instructions.SingleOrDefault(i =>
+            i.Operand is MethodReference call && call.FullName == placeRespec.FullName);
+        if (placementCall == null || placementCall.Next.OpCode != OpCodes.Ret)
+        {
+            if (placementCall != null)
+            {
+                // Remove the previous entry hook when rebuilding a staged DLL.
+                var load = placementCall.Previous.Previous.Previous;
+                for (int i = 0; i < 4; i++, load = load.Next)
+                {
+                    load.OpCode = OpCodes.Nop;
+                    load.Operand = null;
+                }
+            }
+            var ret = configure.Body.Instructions.Single(i => i.OpCode == OpCodes.Ret);
+            var il = configure.Body.GetILProcessor();
+            ret.OpCode = OpCodes.Ldarg_0;
+            var loadOfficer = Instruction.Create(OpCodes.Ldarg_1);
+            var loadPromote = Instruction.Create(OpCodes.Ldarg_2);
+            var callPlacement = Instruction.Create(OpCodes.Call, placeRespec);
+            il.InsertAfter(ret, loadOfficer);
+            il.InsertAfter(loadOfficer, loadPromote);
+            il.InsertAfter(loadPromote, callPlacement);
+            il.InsertAfter(callPlacement, Instruction.Create(OpCodes.Ret));
+        }
         var promotionAwake = promotion.Methods.Single(m => m.Name == "Awake" && m.Parameters.Count == 0);
         var promotionScroll = helper.Methods.Single(m => m.Name == "ConfigurePromotionScroll");
         if (!promotionAwake.Body.Instructions.Any(i => i.OpCode == OpCodes.Call &&
@@ -855,6 +1192,45 @@ static class MergePrototype
         il.InsertBefore(start, Instruction.Create(OpCodes.Call, attach));
     }
 
+    static void InjectTimedCampaignRefit(ModuleDefinition module, TypeDefinition helper)
+    {
+        var queue = module.Types.Single(t => t.Name == "BuildShipQueueItem");
+        if (queue.Fields.Any(f => f.Name == "DeadlockRefitShip")) return;
+        var ship = module.Types.Single(t => t.Name == "FleetShip");
+        queue.Fields.Add(new FieldDefinition("DeadlockRefitShip", FieldAttributes.Public, ship));
+
+        var tick = module.Types.Single(t => t.Name == "WarRoomManager").Methods
+            .Single(m => m.Name == "BLJECKLGLHK");
+        var create = tick.Body.Instructions.Single(i => i.Operand is MethodReference m &&
+            m.DeclaringType.Name == "LIGEOBJBCGI" && m.Name == "AAAHADENEAN");
+        var destinationStore = tick.Body.Instructions.Single(i => i.OpCode == OpCodes.Stloc_S &&
+            ((VariableDefinition)i.Operand).VariableType.Name == "FleetGroup");
+        var start = destinationStore.Next;
+        var addCompletedFleet = create.Next.Next;
+        var complete = helper.Methods.Single(m => m.Name == "CompleteQueuedRefit");
+        var tickIl = tick.Body.GetILProcessor();
+        foreach (var instruction in new[] {
+            Instruction.Create(OpCodes.Ldloc, tick.Body.Variables.Single(v => v.VariableType.Name == "BuildShipQueueItem" && v.Index == 11)),
+            Instruction.Create(OpCodes.Ldloc, (VariableDefinition)destinationStore.Operand),
+            Instruction.Create(OpCodes.Call, complete),
+            Instruction.Create(OpCodes.Brtrue, addCompletedFleet)
+        })
+            tickIl.InsertBefore(start, instruction);
+
+        var rush = module.Types.Single(t => t.Name == "BuildShipsPanel").Methods
+            .Single(m => m.Name == "MBIKADBHKNF");
+        var rushIl = rush.Body.GetILProcessor();
+        var rushStart = rush.Body.Instructions[0];
+        foreach (var instruction in new[] {
+            Instruction.Create(OpCodes.Ldarg, rush.Parameters[3]),
+            Instruction.Create(OpCodes.Call, helper.Methods.Single(m => m.Name == "IsQueuedRefit")),
+            Instruction.Create(OpCodes.Brfalse, rushStart),
+            Instruction.Create(OpCodes.Ldc_I4_0),
+            Instruction.Create(OpCodes.Ret)
+        })
+            rushIl.InsertBefore(rushStart, instruction);
+    }
+
     static void AllowDroneSelfTarget(ModuleDefinition module, string targetMethod)
     {
         var battle = module.Types.Single(t => t.Name == "BattleManager");
@@ -1011,6 +1387,35 @@ static class MergePrototype
         Console.WriteLine("Injected armour repair drone mode and repair-widget guards (" + sites + " repair calls)");
     }
 
+    static void AllowThreeByTwoResolutions(ModuleDefinition module)
+    {
+        var panel = module.Types.Single(t => t.Name == "OptionsPanel");
+        if (panel.Methods.Any(m => m.Name == "GetThreeByTwoAspectLimit")) return;
+        var limit = panel.Fields.Single(f => f.Name == "aspectRatioMax");
+        var reads = panel.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+            .Where(i => i.OpCode == OpCodes.Ldfld && i.Operand is FieldReference field &&
+                field.FullName == limit.FullName).ToList();
+        if (reads.Count == 0) throw new InvalidOperationException("could not find the graphics resolution filter");
+
+        // The scene can override the constructor default through its serialized field.
+        // Raise the effective limit at the read site and keep larger scene limits.
+        var method = new MethodDefinition("GetThreeByTwoAspectLimit",
+            MethodAttributes.Private | MethodAttributes.Static, module.TypeSystem.Single);
+        method.Parameters.Add(new ParameterDefinition("panel", ParameterAttributes.None, panel));
+        panel.Methods.Add(method);
+        var il = method.Body.GetILProcessor();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, limit);
+        il.Emit(OpCodes.Ldc_R4, 2f / 3f);
+        il.Emit(OpCodes.Call, module.ImportReference(typeof(Math).GetMethod("Max", new[] { typeof(float), typeof(float) })));
+        il.Emit(OpCodes.Ret);
+        foreach (var read in reads)
+        {
+            read.OpCode = OpCodes.Call;
+            read.Operand = method;
+        }
+    }
+
     static void Main(string[] args)
     {
         var resolver = new DefaultAssemblyResolver();
@@ -1120,7 +1525,11 @@ static class MergePrototype
             InjectStealthFallbackHooks(mod, destType);
         if (srcType.Name == "CustomJamming")
             InjectJammingHooks(mod, destType);
-        if (srcType.Name == "CustomCampaignRefit" && !updating) InjectCampaignRefit(mod, destType);
+        if (srcType.Name == "CustomCampaignRefit")
+        {
+            if (!updating) InjectCampaignRefit(mod, destType);
+            InjectTimedCampaignRefit(mod, destType);
+        }
         if (srcType.Name == "CustomDroneResupplyModule" && !updating)
             AllowDroneSelfTarget(mod, "GetDeployPlatingTargets");
         if (srcType.Name == "CustomVortexCrushModule" && !updating) InjectVortexMovement(mod, destType);
@@ -1145,6 +1554,12 @@ static class MergePrototype
                                                 string.Join("\n  ", leftover.Take(10)));
         foreach (var unused in mod.AssemblyReferences.Where(r => r.Name == source.Name.Name).ToList())
             mod.AssemblyReferences.Remove(unused);
+        if (mod.Types.Any(t => t.Name == "CustomMagazineCapacityModule"))
+        {
+            FixMissileSalvoCancellation(mod);
+            FitMercurySalvoToRound(mod);
+        }
+        AllowThreeByTwoResolutions(mod);
         target.Write(args[2]);
         Console.WriteLine("Merged " + destType.FullName + " into " + args[2]);
     }

@@ -828,6 +828,7 @@ def load_support_donor(path):
 
 
 PREFAB_BOOLEAN_BYTES = {
+    "ShipInfo.AllowBoarding", "ShipInfo.CanRepair",
     "RelayOrderModule.PreventRetreatUI",
     "StealthModule.activeByDefault",
     "MiniJumpAgent.preventMiniJumpAction",
@@ -1263,6 +1264,8 @@ def apply_prefab_fields(prefab, changes, replaced):
             if not prefab_vector(value) or any(not math.isfinite(axis) for axis in value.values()):
                 raise ValueError(f"{key} requires finite X, Y, and Z coordinates")
         elif storage == "bool" or key in PREFAB_BOOLEAN_BYTES or key in SUBSYSTEM_SWITCHES:
+            if key in ("ShipInfo.AllowBoarding", "ShipInfo.CanRepair") and type(value) is int and value in (0, 1):
+                value = bool(value)
             if type(value) is not bool:
                 raise ValueError(f"{key} requires a checkbox value")
             if storage != "bool":
@@ -1284,7 +1287,7 @@ def apply_prefab_fields(prefab, changes, replaced):
             raise ValueError("Instant Plating cooldown must be between 1 and 999 turns.")
         if name == "capacityMultiplier" and value <= 0:
             raise ValueError(f"{key} must be greater than 0")
-        nonnegative = {"MaxHullPoints", "batteryMax", "maxAmmunition", "marinesPerRaptor",
+        nonnegative = {"MaxHullPoints", "MaxCombatantStrength", "MaxDRADISRange", "MaxTurnRate", "missileCooldownTurns", "batteryMax", "maxAmmunition", "marinesPerRaptor",
                        "jumpDelay", "jumpDuration", "jumpRangeHorizontal", "jumpRangeVertical",
                        "cooldownTurns", "destealthCooldownTurns", "swapCooldown", "swapTime",
                        "deployRange", "platingCapacity", "dronePlatingCapacity", "maxPlating",
@@ -3565,7 +3568,7 @@ LIMITS
     g_custom.add_argument("--custom-targeted-emp", action="store_true", help="add Targeted EMP: each per-turn charge selects one PCM 3D point; all queued enemy-only bursts fire at turn start; charge count, target range, blast size, delay, burst spacing, fighter stun and evade-jam durations are configurable; requires the custom-module DLL")
     g_custom.add_argument("--subsystem-modifier", action="append", default=[], metavar="STAT:SOURCE:MIN:MAX", help="replace the ship's subsystem crew modifiers with these entries (repeatable): crew STAT (number or name, e.g. 102 or squadron_repair) gets a bonus from SOURCE subsystem's health (0-6 or name; empty = the stat's own subsystem), MIN at 0 health to MAX at full health, in veterancy BonusAmount units (0.25 = +25%% for percent stats). See docs/game/subsystems.md; requires the custom-module DLL")
     g_custom.add_argument("--clear-subsystem-modifiers", action="store_true", help="remove the ship's subsystem crew modifiers component")
-    g_custom.add_argument("--module-subsystem", action="append", default=[], metavar="MODULE:SOURCE:MIN:MAX", help="replace the ship's module subsystem drivers with these entries (repeatable): MODULE (hull_regeneration, munition_factory, custom_armour_repair, custom_drone_resupply, custom_squadron_replacement, custom_magazine_capacity, or 0-5) is driven by SOURCE subsystem (0-6 or name) at MIN %% at 0 health to MAX %% at full health; several entries for one module add up and replace its stock subsystem factor (Hull Resin: Engineering, Munition Factory: Armoury; custom modules: none = 100 %%). Requires the custom-module DLL")
+    g_custom.add_argument("--module-subsystem", action="append", default=[], metavar="MODULE:SOURCE:MIN:MAX", help="replace the ship's module subsystem drivers with these entries (repeatable): MODULE (an ability stat code or label listed in the module subsystem documentation) is driven by SOURCE subsystem (0-6 or name) at MIN %% at 0 health to MAX %% at full health; entries for an ability stat add up and multiply its normal value (Hull Resin and Munition Factory replace their stock subsystem factor). Requires the custom-module DLL")
     g_custom.add_argument("--clear-module-subsystems", action="store_true", help="remove the ship's module subsystem drivers (modules go back to their stock subsystem)")
     g_weap.add_argument("--no-hull-follow", action="store_true", help="skip the hull check. By default every clone is raised out of the hull if it would sit lower than the mount it was copied from (reads the hull mesh from the bundle)")
     g_abil.add_argument("--mini-jump", action="store_true", help="give the ship the micro-FTL jump (Cylon Argos style): adds the MiniJumpAgent and the jump button in the Actions radial menu. The ship needs an FTLEffect component (Mercury, Jupiter, Argos have one)")

@@ -89,7 +89,15 @@ def main():
         if source.parent == Path(tmp):
             shutil.rmtree(source)
         print("bundled UnityPy", version, "for", sys.implementation.cache_tag, sysconfig.get_platform())
-        zipapp.create_archive(tmp, target, interpreter="/usr/bin/env python3", main="deadlock_tools.__main__:main", compressed=True)
+        with tempfile.TemporaryDirectory(prefix="zipapp-", dir=dist) as staging:
+            candidate = Path(staging) / "deadlock.pyz"
+            zipapp.create_archive(tmp, candidate, interpreter="/usr/bin/env python3",
+                                  main="deadlock_tools.__main__:main", compressed=True)
+            with ZipFile(candidate) as archive:
+                bad_entry = archive.testzip()
+                if bad_entry is not None:
+                    raise ValueError(f"archive verification failed for {bad_entry}")
+            os.replace(candidate, target)
     print("wrote", target, "(%d KB)" % (os.path.getsize(target) // 1024))
 
 

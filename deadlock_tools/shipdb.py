@@ -1290,11 +1290,33 @@ def show_commanders(res):
           "| FleetSkills:", len(o["FleetSkills"]), "| CaptainSkills:", len(o["CaptainSkills"]))
 
 def extend_commanders(mono, res, add, growth, every):
+    import math
+
+    if add < 0:
+        raise ValueError("The number of ranks to add must be zero or greater.")
+    if not math.isfinite(growth) or growth <= 0:
+        raise ValueError("XP growth must be positive and finite.")
     m = bytearray(mono)
     xp = [(x["Rank"], x["XPRequired"]) for x in res["RankXPTable"]]
-    last_step = xp[-1][1] - xp[-2][1]; new = []; cur = xp[-1][1]; step = last_step
-    for i in range(add):
-        step = int(round(step * growth / 50.0)) * 50 or 50; cur += step; new.append((xp[-1][0] + 1 + i, cur))
+    if len(xp) < 2:
+        raise ValueError("At least two existing ranks are required to extend the XP curve.")
+    last_rank, cur = xp[-1]
+    step = cur - xp[-2][1]
+    if step <= 0:
+        raise ValueError("The final two ranks must have increasing XP thresholds.")
+    new = []
+    max_xp = 2**31 - 1
+    for rank in range(last_rank + 1, last_rank + add + 1):
+        scaled = step * growth
+        if math.isfinite(scaled):
+            step = max(50, round(scaled / 50.0) * 50)
+        if not math.isfinite(scaled) or cur + step > max_xp:
+            raise ValueError(
+                f"Rank {rank} would exceed the game's {max_xp:,} XP limit at {growth:g} growth. "
+                f"Lower XP growth or add fewer ranks. This curve fits through rank {rank - 1}."
+            )
+        cur += step
+        new.append((rank, cur))
     # --- do the later edits first so earlier offsets stay valid ---
     o_off = res["_off"]
     edits = []                                                                           # (position, delete_len, insert_bytes)
@@ -1336,6 +1358,7 @@ def fix_specialisations(buf, off, res, f, outdir, revert=False):
 def commanders_cmd(a):
     S = Schema(a.dll); ti = S.typedef_index("DataTables"); n = 0
     outdir = a.out                                     # same folder as the ship edits, so they stack
+    extensions = []
     for f in files_of(a.level0):
         buf = open(chain_source(a, f, outdir), "rb").read()
         try: hit = find_tables(S, buf, ti)
@@ -1348,10 +1371,18 @@ def commanders_cmd(a):
                 print("  subsystem %d specialisations: %s" % (entry["SubSystem"], entry["Specialisations"]))
             continue
         if a.cmd == "fixspecs": fix_specialisations(buf, off, res, f, outdir, a.revert_specs); continue
-        new_mono, new = extend_commanders(buf[off:off + size], res, a.add, a.xp_growth, a.every_level)
+        try:
+            new_mono, new = extend_commanders(buf[off:off + size], res, a.add, a.xp_growth, a.every_level)
+        except ValueError as error:
+            raise SystemExit(f"{os.path.basename(f)}: {error} No level files were written.") from None
         out = resize_object(bytearray(buf), pid, new_mono)
-        os.makedirs(outdir, exist_ok=True); open(os.path.join(outdir, os.path.basename(f)), "wb").write(out)
-        print("  new ranks:", new); show_commanders(find_tables(S, out, ti)[3])
+        extensions.append((f, out, new))
+    if extensions:
+        os.makedirs(outdir, exist_ok=True)
+        for f, out, new in extensions:
+            with open(os.path.join(outdir, os.path.basename(f)), "wb") as stream:
+                stream.write(out)
+            print("  new ranks:", new); show_commanders(find_tables(S, out, ti)[3])
     if not n: print("no commander DataTables object found in %s" % a.level0)
     if a.cmd == "fixspecs" and n: print("Copy the level files from %s/ over the originals (back them up first)." % outdir)
     if a.cmd == "setcommanders" and n:

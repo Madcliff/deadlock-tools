@@ -44,7 +44,7 @@ Use **Group existing bays under Fighters → Repair Bay** and save to move the e
 | Vortex Crush | Add under **Custom ship modules → Custom vortex crush**. Under **Abilities → Installed abilities → Vortex Crush**, edit targeting, pull, collapse damage, **Hull damage from armour overflow (%)**, cooldown and **Friendly fire**. | staged for Save ship |
 | Drone Resupply | Under **Installed Abilities → Custom drone resupply**, set the Deploy Plating, Hull Repair Drone, and Armour Repair Drone rates together. Use the two repair-drone switches to enable each bank. | staged for Save ship |
 | Flak field | top and side diagram of the zone(s) against the hull (largest hull mesh's bounds, ship scale applied) with drag handles for distance, length and radius; one input per FlakField field with help text; per-turn damage readout at full and 0 Armory health; zone size; Armory FlakDamageRange; stock ships table | `/api/bundle/stats` (read, `flak`); staged for Save ship → `weapons --flak FIELD=VALUE …` |
-| Module subsystems | one row per driver: module, driving subsystem, % at 0 and at full health; per-module total and stock driver; **Add subsystem**, **Remove** | `/api/bundle/stats` (read); staged for Save ship → `weapons --module-subsystem … / --clear-module-subsystems` |
+| Module subsystems | one row per link: ability stat, driving subsystem, % at 0 and at full health; per-stat total and stock behavior; **Add subsystem**, **Remove** | `/api/bundle/stats` (read); staged for Save ship → `weapons --module-subsystem … / --clear-module-subsystems` |
 | Crew bonuses from subsystem health | one row per modifier: crew stat, source subsystem, bonus at 0 and at full health, effect note; **Add modifier**, **Remove** | `/api/bundle/stats` (read, with the stat catalog); staged for Save ship → `weapons --subsystem-modifier … / --clear-subsystem-modifiers` |
 | Research, veterancy, advantages | per-ship research rows and veterancy ranks | staged for Save ship |
 | Ship localisation | opens the Localisation tab filtered to the ship | |
@@ -62,7 +62,7 @@ Patches that are not tied to one ship or to the commander tree.
 
 | Control | Endpoint → tool |
 |---|---|
-| Current DLL (status of every patch) | `/api/dll/check` → `dll check` |
+| Current DLL (built-in patch inventory and configurable patch status) | `/api/dll/check` → `dll check` |
 | Repair action shortcuts, Munition load fix, Start from the original DLL → **Patch DLL** | `/api/dll/patch` → `dll patch --repair-bay-actions/--munition-load [--fresh]` |
 | Fleet limits: ships per skirmish fleet, extra fleet caps, capital ships per campaign fleet → **Save fleet limits** / **Reset to defaults** | `/api/dll/skirmish`, `/api/dll/skirmish/save` → `deadlock-fleet.txt` (same as `dll patch/revert --skirmish-ships --fleet-caps --campaign-ships`) |
 | **Revert ticked patches** (munition load, repair shortcuts) | `/api/dll/revert` → `dll revert --munition-load/--repair-bay-shortcuts` |
@@ -78,10 +78,14 @@ Everything about commanders: level tables and the DLL limits that must match the
 |---|---|---|
 | Ranks & command tree | level rank count vs DLL cap and node status (warns on mismatch); ranks to add, XP growth, fleet-size trait every rank; max rank (follows the rank count), command nodes, step, first rank → **Save ranks & command tree**; **Restore DLL defaults** | `/api/tools/run setcommanders` → `shipdb setcommanders`, then `/api/dll/patch` → `dll patch --max-rank --command-nodes …`; `/api/dll/revert` → `dll revert --max-rank --command-nodes` |
 | Rank, XP and leadership table | expands to the read-only listing | `/api/tools/run commanders` → `shipdb commanders` |
-| Create a commander ability | ship stat or **Tylium per turn**, bonus, branch, text | staged for Save commander tree |
+| Create a commander ability | ship stat, **Tylium per turn**, **Cross-Training** for any subsystem, or **Posture Discipline**, bonus, branch, text | staged for Save commander tree |
 | Tree preview + subsystem choices | add/remove/reorder choices; **Reset lists: each subsystem’s own three skills**; **Restore the game’s original lists**; **Restore loaded tree mapping** | the two reset buttons write immediately: `/api/tools/run fixspecs` → `shipdb fixspecs [--revert-specs]` |
-| Ability effect values | bonus, unlock rank, display style, flagship, localisation IDs | staged for Save commander tree |
-| **Save commander tree** | writes tables, new abilities, localisation, unlock-rank DLL code | `/api/commanders/save` |
+| Ability effect values | bonus, unlock rank, Captain tree row, display style, flagship, localisation IDs | staged for Save commander tree |
+| **Save commander tree** | writes tables, new abilities, localisation, unlock-rank and tree-row DLL code | `/api/commanders/save` |
+
+The Command column accepts up to 100 nodes. The editor checks that the first rank plus the spacing across all nodes stays within rank 100 before extending any level tables.
+
+Commander rank extension reports the first rank that exceeds the XP limit. A growth factor of 1 keeps the promotion cost approximately constant, with the normal rounding to the nearest 50 XP.
 
 ## Squadrons
 
@@ -139,7 +143,11 @@ None. When you add a CLI option, add its control to the tab that owns its subjec
 
 | Control | Endpoint | CLI |
 |---|---|---|
-| DLL → Mechanics | `POST /api/dll/mechanics` and `POST /api/dll/mechanics/save` | `dll mechanics --campaign-refit on --drone-self-targeting on --magazine-loadout-display on` |
+| DLL → Mechanics | `POST /api/dll/mechanics` and `POST /api/dll/mechanics/save` | `dll mechanics --campaign-refit on --campaign-refit-turns 2 --drone-self-targeting on --magazine-loadout-display on` |
 | Installed Abilities → Custom magazine capacity | Save ship stages the loadout preview alongside the DLL | `dll mechanics --magazine-bundle SHIP_BUNDLE` |
 
-Enable Campaign Mk II refit on the DLL page, then right-click the **ship name** of an eligible Jupiter or Mercury in the campaign fleet panel. Confirm the upgrade and save the campaign as usual.
+Enable Campaign Mk II refit on the DLL page, then right-click the **ship name** of an eligible Jupiter or Mercury in the campaign fleet panel. Set **Refit downtime in campaign turns** from 0 to 99. Timed refits appear in the construction queue and return through the shipyard. Save the campaign as usual.
+
+**Ship prefab stats** exposes base Marine strength, Allow boarding, Can repair, DRADIS range,
+maximum turn rate and munition cooldown when those fields are present on the selected ship.
+Advanced prefab fields and subsystem panels expose the other supported serialized settings.

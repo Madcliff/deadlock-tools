@@ -54,3 +54,20 @@ At eight bays, the last two appear under **Other**.
 Add `hullrepairability SHIP_ID` to `StreamingAssets/deadlock-battle-hud.txt` to move the Hull Repair Drones control from the slot grid to the ability buttons for that ship type. This setting uses the existing Hull Repair Drones action and stock. Restart the game after editing the file.
 
 Vortex Crush uses the PCM point selector during planning. Its pull runs after each native movement agent tick and before replay position recording. At the end of simulation it hits the armour facing the centre and passes 25% of any leftover damage to the hull by default. Set **Hull damage from armour overflow (%)** to 0 for armour-only damage. With **Friendly fire** off, friendly ships and their fighter craft are excluded from both effects. Repair drone ability labels use the same current/capacity format as Deploy Plating.
+
+### Fleet placement commander card
+
+The fleet placement equipment slots and commander card share `FleetGroupPanel`.
+`FleetGroupCommanderWidget` previously passed the full multi-line output of the commander
+description formatter to an unbounded title label. The patched card puts the complete
+description in an 80-unit vertical scroll viewport with rectangular clipping. The native
+title label was only about 13 units high. The viewport keeps its position and width. Only the text inside
+it grows, keeping the adjacent equipment controls accessible.
+
+### 3:2 fullscreen resolutions
+
+The graphics menu builds its fullscreen list from Unity's `Screen.resolutions`. It
+filters by minimum height and a serialized height-to-width cap that defaults to
+0.625 (16:10). DLL builds now raise that cap to at least 2/3 when the menu reads it,
+so 3:2 modes such as 2256 × 1504 pass when Unity reports them. The existing minimum
+height, duplicate handling, and mode switching logic still apply.

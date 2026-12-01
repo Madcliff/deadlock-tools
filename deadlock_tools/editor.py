@@ -411,11 +411,13 @@ class Project:
     def commanders(self, fresh=False):
         try:
             saved_ranks = json.load(open(self.commander_levels_path, encoding="utf-8"))
+            saved_rows = saved_ranks.pop("treeRows", {})
             saved_ranks = {int(key): int(value) for key, value in saved_ranks.items()}
+            saved_rows = {int(key): int(value) for key, value in saved_rows.items()}
         except FileNotFoundError:
-            saved_ranks = {}
+            saved_ranks = saved_rows = {}
         except (ValueError, TypeError, OSError):
-            saved_ranks = {}
+            saved_ranks = saved_rows = {}
         for f in self.table_files:
             path = self.src_for(f, fresh)
             try:
@@ -423,21 +425,19 @@ class Project:
                 result = cmod.read(data, self.S)
                 for ability in result["abilities"]:
                     ability["unlockRank"] = saved_ranks.get(int(ability["id"]))
+                    ability["treeRow"] = saved_rows.get(int(ability["id"]))
                 result["source"] = path
                 return result
             except LookupError:
                 continue
         raise ValueError("No commander skill-tree tables were found in the configured level data.")
 
-    def _commander_dll_candidate(self, transaction_dir, has_custom, unlock_ranks, needs_level_lookup=False):
-        if not has_custom and not unlock_ranks and not needs_level_lookup:
-            work_dll = os.path.join(self.work_paths["dll"], os.path.basename(self.dll))
-            with open(work_dll if os.path.isfile(work_dll) else self.dll, "rb") as stream:
-                if b"CustomCommanderAbilityLevels" not in stream.read(): return None
-        import shutil
+    def _commander_dll_candidate(self, transaction_dir, has_custom, unlock_ranks, needs_level_lookup=False, source=None, tree_rows=None):
         work_dll = os.path.join(self.work_paths["dll"], os.path.basename(self.dll))
-        source = work_dll if os.path.isfile(work_dll) else self.dll
+        source = source or (work_dll if os.path.isfile(work_dll) else self.dll)
         with open(source, "rb") as stream: source_bytes = stream.read()
+        if not (has_custom or unlock_ranks or tree_rows or needs_level_lookup or b"CustomCommanderAbilityLevels" in source_bytes):
+            return None
         levels = self.levels if os.path.isdir(self.levels) else os.path.dirname(self.levels)
         candidates = [os.path.join(levels, "Managed"), os.path.dirname(self.dll)]
         if self.bundles:
@@ -455,7 +455,8 @@ class Project:
                              "dll_modules/CustomCommanderAbilityLevels.cs"):
                     archive.extract(name, build_root)
         current = source
-        if has_custom and b"GrantTurnTylium" not in source_bytes:
+        if has_custom and (b"GrantTurnTylium" not in source_bytes or b"ApplyCrossTraining" not in source_bytes
+                           or b"MitigatePosturePenalty" not in source_bytes):
             output = os.path.join(transaction_dir, "Assembly-CSharp.commander-stat.dll")
             script = os.path.join(build_root, "scripts", "build_commander_modifiers.sh")
             result = run_cmd(["bash", script, managed, current, output], 600)
@@ -463,14 +464,17 @@ class Project:
                 raise RuntimeError("could not build commander stat effects; no level changes were saved:\n" + (result.stdout + result.stderr)[-10000:])
             current = output
         existing_levels = b"CustomCommanderAbilityLevels" in source_bytes
-        if unlock_ranks or needs_level_lookup or existing_levels:
+        if unlock_ranks or tree_rows or needs_level_lookup or existing_levels:
             template_path = os.path.join(build_root, "dll_modules", "CustomCommanderAbilityLevels.cs")
             template = open(template_path, encoding="utf-8").read()
             cases = "\n".join("            case %d: return %d;" % (int(ability_id), int(rank))
                                 for ability_id, rank in sorted(unlock_ranks.items()))
             generated = os.path.join(transaction_dir, "CommanderAbilityRanks.Generated.cs")
             with open(generated, "w", encoding="utf-8") as stream:
-                stream.write(template.replace("// GENERATED_RANK_CASES", cases))
+                rows = "\n".join("            case %d: return %d;" % (aid, row)
+                                 for aid, row in sorted((tree_rows or {}).items()))
+                stream.write(template.replace("// GENERATED_RANK_CASES", cases)
+                             .replace("// GENERATED_TREE_ROW_CASES", rows))
             output = os.path.join(transaction_dir, "Assembly-CSharp.commander.dll")
             script = os.path.join(build_root, "scripts", "build_commander_ability_levels.sh")
             result = run_cmd(["bash", script, managed, current, output, generated], 600)
@@ -514,6 +518,7 @@ class Project:
         ability_edits = body.get("abilities")
         new_abilities = body.get("newAbilities", [])
         submitted_ranks = body.get("unlockRanks", {})
+        submitted_rows = body.get("treeRows")
         fresh = bool(body.get("fresh", False))
         if not isinstance(submitted_ranks, dict):
             raise ValueError("Commander unlock ranks must be an ability-to-rank mapping.")
@@ -540,6 +545,24 @@ class Project:
                 if not 1 <= unlock_rank <= current_commander["rankCount"]:
                     raise ValueError("unlock rank must be between 1 and %d" % current_commander["rankCount"])
                 unlock_ranks[aid] = unlock_rank
+            if submitted_rows is None:
+                submitted_rows = {a["id"]: a["treeRow"] for a in self.commanders()["abilities"]
+                                  if a["treeRow"] is not None}
+            if not isinstance(submitted_rows, dict):
+                raise ValueError("Commander tree rows must be an ability-to-row mapping.")
+            tree_rows = {}
+            for ability_id, value in submitted_rows.items():
+                aid = int(ability_id)
+                if aid not in known_ids:
+                    raise ValueError("unknown commander ability ID %s" % ability_id)
+                if value in (None, "", 0, "0"):
+                    continue
+                if type(value) not in (int, str):
+                    raise ValueError("tree row must be a whole number")
+                row = int(value)
+                if not 1 <= row <= current_commander["rankCount"]:
+                    raise ValueError("tree row must be between 1 and %d" % current_commander["rankCount"])
+                tree_rows[aid] = row
             before = self.prepare_stage("levels")
             transaction_dir = os.path.join(self.stage_root, "commander-transaction")
             if os.path.isdir(transaction_dir):
@@ -572,7 +595,7 @@ class Project:
             # out-of-range CIC choice can prevent that branch from rendering.
             needs_level_lookup = any(len(choices) > 3 for choices in assignments.values())
             dll_candidate = self._commander_dll_candidate(
-                transaction_dir, has_custom, unlock_ranks, needs_level_lookup
+                transaction_dir, has_custom, unlock_ranks, needs_level_lookup, tree_rows=tree_rows
             )
             level_outputs = []
             staged = self.stage_dir("levels")
@@ -589,7 +612,9 @@ class Project:
                 outputs.append((dll_candidate, os.path.join(self.work_paths["dll"], os.path.basename(self.dll))))
             ranks_stage = os.path.join(transaction_dir, "commander_ability_levels.json")
             with open(ranks_stage, "w", encoding="utf-8") as stream:
-                json.dump({str(key): value for key, value in sorted(unlock_ranks.items())}, stream, indent=2)
+                settings = {str(key): value for key, value in sorted(unlock_ranks.items())}
+                settings["treeRows"] = dict(sorted(tree_rows.items()))
+                json.dump(settings, stream, indent=2)
                 stream.write("\n")
             outputs.append((ranks_stage, self.commander_levels_path))
             import shutil
@@ -837,6 +862,9 @@ class Project:
             if body is not None:
                 for key in mechanics.DEFAULTS:
                     if key in body:
+                        if key == "campaign_refit_turns":
+                            settings[key] = mechanics.refit_turns(body[key])
+                            continue
                         if type(body[key]) is not bool:
                             raise ValueError(key + " must be true or false")
                         settings[key] = body[key]
@@ -2006,6 +2034,21 @@ class Project:
         logs += run.stdout + run.stderr
         if run.returncode or not os.path.isfile(candidate):
             raise RuntimeError("custom-module DLL build failed:\n" + logs[-16000:])
+        try:
+            commanders = self.commanders()
+        except ValueError as error:
+            if str(error) != "No commander skill-tree tables were found in the configured level data.":
+                raise
+        else:
+            unlock_ranks = {a["id"]: a["unlockRank"] for a in commanders["abilities"] if a["unlockRank"] is not None}
+            extended = any(len(branch["choices"]) > 3 for branch in commanders["subsystems"])
+            commander_candidate = self._commander_dll_candidate(
+                transaction_root, False, unlock_ranks, extended, source=candidate,
+                tree_rows={a["id"]: a["treeRow"] for a in commanders["abilities"] if a["treeRow"] is not None}
+            )
+            if commander_candidate:
+                os.replace(commander_candidate, candidate)
+
         # The build starts from the clean base, which has none of the ship
         # types added for copied ships. Carry them over from the DLL being replaced.
         previous_types = stypes.members(existing_dll) if os.path.isfile(existing_dll) else {}
@@ -2337,9 +2380,76 @@ def main():
     ap = argparse.ArgumentParser(prog="deadlock gui", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("levels", nargs="?"); ap.add_argument("dll", nargs="?")
     ap.add_argument("--bundles"); ap.add_argument("--work"); ap.add_argument("--port", type=int, default=8765); ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--commander-tree-rows", metavar="JSON",
+                    help="save a complete ability ID to Captain tree row mapping and exit")
+    ap.add_argument("--commander-cross-training", metavar="JSON",
+                    help="add a fleet-wide Cross-Training ability from a JSON spec and exit")
+    ap.add_argument("--commander-posture-discipline", metavar="JSON",
+                    help="add a fleet-wide Posture Discipline ability from a JSON spec and exit")
     argv = sys.argv[1:]
     if argv[:1] == ["gui"]: argv = argv[1:]                       # old form: deadlock_editor.py gui ...
-    serve(ap.parse_args(argv))
+    args = ap.parse_args(argv)
+    if not (args.commander_tree_rows or args.commander_cross_training or args.commander_posture_discipline):
+        serve(args)
+        return
+    cfg = load_cfg()
+    for key in ("levels", "dll", "bundles", "work"):
+        if getattr(args, key):
+            cfg[key] = getattr(args, key)
+    try:
+        configure(cfg, save=False)
+        project = STATE["P"]
+        commanders = project.commanders()
+        request = {
+            "assignments": {str(branch["id"]): branch["choices"] for branch in commanders["subsystems"]},
+            "abilities": {},
+            "unlockRanks": {a["id"]: a["unlockRank"] for a in commanders["abilities"]},
+        }
+        if args.commander_tree_rows:
+            with open(args.commander_tree_rows, encoding="utf-8") as stream:
+                request["treeRows"] = json.load(stream)
+            if not isinstance(request["treeRows"], dict):
+                raise ValueError("Commander tree rows must be an ability-to-row mapping.")
+        for spec_path, posture in ((args.commander_cross_training, False),
+                                   (args.commander_posture_discipline, True)):
+            if not spec_path:
+                continue
+            effect = "Posture Discipline" if posture else "Cross-Training"
+            with open(spec_path, encoding="utf-8") as stream:
+                spec = json.load(stream)
+            required = ("branch", "name") if posture else ("subsystem", "branch", "name")
+            if not isinstance(spec, dict) or not all(key in spec for key in required):
+                raise ValueError(f"{effect} JSON requires " + ", ".join(required) + ".")
+            branch = str(spec["branch"])
+            subsystem = str(spec.get("subsystem"))
+            branches = {str(item["id"]): item["name"] for item in commanders["subsystems"]}
+            if branch not in branches or (not posture and subsystem not in branches):
+                raise ValueError(f"{effect} requires valid subsystem IDs.")
+            target = cmod.POSTURE_DISCIPLINE_TARGET if posture else cmod.CROSS_TRAINING_BASE + int(subsystem)
+            used = {a["id"] for a in commanders["abilities"] + request.get("newAbilities", [])}
+            for slot in range(cmod.CUSTOM_SLOT_COUNT):
+                ability_id = cmod._custom_id(target, "percentage", False, slot)
+                if ability_id not in used:
+                    break
+            else:
+                raise ValueError(f"All slots for {effect} on this target are used.")
+            amount = float(spec.get("reduction", 0.25) if posture else spec.get("share", 0.5))
+            if not 0 <= amount <= 1:
+                raise ValueError(f"{effect} amount must be between 0 and 1.")
+            description = (f"Reduces subsystem posture penalties by {amount:.0%} across the fleet. "
+                           "Stacks up to 100%." if posture else
+                           f"Applies {amount:.0%} of Fleet Strength to {branches[subsystem]} across the fleet, rounded down.")
+            request["assignments"][branch].append(ability_id)
+            request["unlockRanks"][ability_id] = spec.get("unlockRank", 1)
+            request.setdefault("newAbilities", []).append({
+                "id": ability_id, "name": spec["name"], "target": target, "mode": "percentage",
+                "flagship": False, "bonus": amount, "titleId": 0, "descriptionId": 0,
+                "titleText": spec["name"], "descriptionText": spec.get("description", description),
+            })
+        result = project.save_commanders(request)
+    except (OSError, ValueError, TypeError, RuntimeError) as error:
+        ap.error(str(error))
+    print(json.dumps(result, indent=2))
 
 
 PAGE = r"""<!doctype html>
@@ -3326,7 +3436,10 @@ function loadBundleTools(bundle,bundleOptions,initialFile=''){
      }
      const groupsInput=bundle.slots.querySelector('[data-d="squadron_groups"]');
      if(groupsInput&&!groupsInput.dataset.manual)groupsInput.value=(result.squadron_groups||[]).join(',');
-     const labels={MaxHullPoints:'Hull',defaultArmourFront:'Front',defaultArmourRear:'Rear',
+     const labels={MaxHullPoints:'Hull',MaxCombatantStrength:'Marine strength',
+       AllowBoarding:'Allow boarding',CanRepair:'Can repair',MaxDRADISRange:'DRADIS range',
+       MaxTurnRate:'Maximum turn rate',missileCooldownTurns:'Munition cooldown (turns)',
+       defaultArmourFront:'Front',defaultArmourRear:'Rear',
        defaultArmourLeft:'Port',defaultArmourRight:'Starboard',defaultArmourTop:'Top',defaultArmourBottom:'Bottom'};
      const modifierFields=result.modifier_fields||[];
      const fieldLabels={'CustomVortexCrushModule.hullOverflowPercent':'Hull damage from armour overflow (%)','CustomVortexCrushModule.friendlyFire':'Friendly fire','CustomVortexCrushModule.radius':'Pull and collapse radius','CustomVortexCrushModule.pullPerTick':'Capital pull per movement tick','CustomVortexCrushModule.squadronPullMultiplier':'Squadron pull multiplier','CustomVortexCrushModule.collapseDamage':'Maximum collapse armour damage','CustomVortexCrushModule.cooldownTurns':'Cooldown (battle turns)','CustomVortexCrushModule.targetRange':'Map targeting range (units)',armourDronesPerTick:'Armour drones replenished per battle tick',hullDronesPerTick:'Hull drones replenished per battle tick',resupplyHullRepairDrones:'Resupply Hull Repair Drones',resupplyArmourRepairDrones:'Resupply Armour Repair Drones',repairArmour:'Repair armour instead of hull',droneStack:'Drone capacity',droneSalvo:'Drones per launch',droneRepairRate:'Drone repair rate',droneLifetime:'Drone lifetime',launchDelayTicks:'Launch delay (ticks)','Jammer.jamRange':'Jam range','Jammer.jamMissileChance':'Chance to jam each missile (0-1)','CustomInstantPlatingModule.cooldownTurns':'Cooldown (battle turns)','CustomInstantPlatingModule.activationDelayTicks':'Activation delay after turn starts (ticks)','CustomEmpPulseModule.cooldownTurns':'Cooldown (battle turns)','CustomEmpPulseModule.detonationDelayTicks':'Activation delay after turn starts (ticks)','CustomEmpPulseModule.range':'EMP range (units)','CustomEmpPulseModule.subsystemDamage':'Subsystem maximum health reduced','CustomEmpPulseModule.recoveryTicks':'Subsystem recovery (ticks)','CustomEmpPulseModule.disableSquadronTicks':'Fighter stun duration (ticks)','CustomEmpPulseModule.fighterEvadeDebuffTicks':'Fighter evade debuff duration (ticks)','CustomTargetedEmpModule.range':'EMP blast radius (units)','CustomTargetedEmpModule.detonationDelayTicks':'Activation delay after turn starts (ticks)','CustomTargetedEmpModule.subsystemDamage':'Subsystem maximum health reduced','CustomTargetedEmpModule.recoveryTicks':'Subsystem recovery (ticks)','CustomTargetedEmpModule.disableSquadronTicks':'Fighter stun duration (ticks)','CustomTargetedEmpModule.fighterEvadeDebuffTicks':'Fighter evade debuff duration (ticks)','CustomTargetedEmpModule.chargesPerCooldown':'Charges per turn','CustomTargetedEmpModule.burstIntervalTicks':'Ticks between separate bursts','CustomTargetedEmpModule.targetRange':'Map targeting range (units)',baseRate:'Armour repair per tick, per facing',modifierRate:'Crew bonus weight',modifierField:'Crew bonus to use',
@@ -3335,7 +3448,8 @@ function loadBundleTools(bundle,bundleOptions,initialFile=''){
        'MunitionResupplyRange.Max':'Full Armory work rate (%)',portPlating:'Port plating per use',
        starboardPlating:'Starboard plating per use',forePlating:'Fore plating per use',aftPlating:'Aft plating per use',
        dorsalPlating:'Top plating per use',ventralPlating:'Bottom plating per use'};
-     const fieldHelp={hullDronesPerTick:'Use -1 to follow the plating rate, 0 to pause hull drone resupply, or enter a custom rate.','CustomInstantPlatingModule.cooldownTurns':'1 allows use next turn. 2 skips one intervening turn.',modifierRate:'0 ignores the crew bonus. 1 applies all of it. 0.5 applies half of it.',
+     const fieldHelp={'ShipInfo.MaxCombatantStrength':'Base strength of defending marines before crew and flagship bonuses.',
+       hullDronesPerTick:'Use -1 to follow the plating rate, 0 to pause hull drone resupply, or enter a custom rate.','CustomInstantPlatingModule.cooldownTurns':'1 allows use next turn. 2 skips one intervening turn.',modifierRate:'0 ignores the crew bonus. 1 applies all of it. 0.5 applies half of it.',
        'CustomEmpPulseModule.range':'Maximum distance from this ship; default is 1,000 game units.',
        'CustomEmpPulseModule.cooldownTurns':'Battle turns between successful activations; default is 1.',
        'CustomEmpPulseModule.detonationDelayTicks':'The EMP queues at turn start. 0 fires immediately at that event; 10 ticks is 1 second, 120 ticks is 1 turn.',
@@ -3419,6 +3533,7 @@ function loadBundleTools(bundle,bundleOptions,initialFile=''){
          else if(field.key==='CustomTargetedEmpModule.chargesPerCooldown'){input.min=1;input.max=16}
          else if(field.key==='CustomTargetedEmpModule.burstIntervalTicks'){input.min=1;input.max=99999}
          else if(name==='baseTicksPerReplacement'||name==='droneSalvo')input.min=1;
+         else if(['ShipInfo.MaxCombatantStrength','ShipInfo.MaxDRADISRange','ShipInfo.MaxTurnRate','ShipInfo.missileCooldownTurns'].includes(field.key))input.min=0;
          else if(script==='HullRepairModule')input.min=0;
          else if(script==='CustomInstantPlatingModule')input.min=0;
          control=el('label',{class:'f',title:fieldHelp[field.key]||fieldHelp[name]||field.key},label,input);
@@ -3513,7 +3628,7 @@ function loadBundleTools(bundle,bundleOptions,initialFile=''){
      }
      const subsystemPanels=Array.from(subsystemGroups.values()).filter(group=>group.controls.length)
        .map(({title,controls})=>el('details',{class:'ability-options'},el('summary',{},title),el('div',{class:'grid'},controls)));
-     bundle.stats.replaceChildren(el('h4',{},'Bundle hull & armour'),
+     bundle.stats.replaceChildren(el('h4',{},'Ship prefab stats'),
        el('p',{class:'hint'},result.prefab?result.prefab+' · '+file:file),
        el('div',{class:'grid'},primary),
        subsystemPanels.length?el('section',{},el('h4',{},'Ship subsystems'),
@@ -3796,7 +3911,7 @@ function moduleSubsystemCard(bundle){
      const number=name=>el('input',{type:'number',step:'any',required:true,value:num(row[name]),style:'width:7em',
        oninput:event=>{if(event.target.value!==''&&Number.isFinite(event.target.valueAsNumber)){row[name]=event.target.valueAsNumber;sync()}}});
      return el('div',{class:'row',style:'padding:6px 0;border-top:1px solid var(--line)'},
-       el('label',{class:'f'},'Module',el('select',{onchange:event=>{row.module=Number(event.target.value);sync()}},...moduleOptions(row.module))),
+       el('label',{class:'f'},'Ability stat',el('select',{onchange:event=>{row.module=Number(event.target.value);sync()}},...moduleOptions(row.module))),
        el('label',{class:'f'},'Driven by',el('select',{onchange:event=>{row.source=Number(event.target.value);sync()}},...sourceOptions(row.source))),
        el('label',{class:'f',title:'Contribution when this subsystem is at 0 health'},'At 0 health (%)',number('min')),
        el('label',{class:'f',title:'Contribution when this subsystem is at full health'},'At full health (%)',number('max')),
@@ -3814,7 +3929,7 @@ function moduleSubsystemCard(bundle){
    spec.value=lines();clear.checked=false;render();renderSummary();
  };
  return el('div',{class:'card'},el('h3',{},'Module subsystems'),
-   el('p',{class:'hint'},'Choose which subsystems drive each module this toolkit adds, and how strongly. Each row adds its own percentage, from “at 0 health” to “at full health” of that subsystem; the rows for a module add up. With rows, Hull Resin heals hull-per-tick × that total and the Munition Factory works at that total, instead of Engineering’s hull repair range or the Armoury’s resupply range; the custom modules multiply their rate by it. A module without rows keeps its stock behaviour. Needs the custom-module DLL, which Save ship rebuilds.'),
+   el('p',{class:'hint'},'Choose an ability stat and a subsystem. Rows for the same stat add their percentages together. For most stats the result multiplies the normal value. Hull Resin and Munition Factory use it in place of their stock subsystem factor. Posture and commander Strength affect each link through its source subsystem. A stat with no rows uses its normal value.'),
    status,summary,body,spec,clear);
 }
 // Flak field (weapons --flak FIELD=VALUE, repeatable): the ship's FlakField component. Same hidden-input pattern as
@@ -3978,7 +4093,7 @@ async function bundlePatchOptions(options){
  return patches;
 }
 async function loadDll(){const box=$('#tab-dll');if(!state.info.ready){box.replaceChildren(el('div',{class:'card'},el('p',{},'Set the paths in the Settings tab first.')));return}const fld=(id,l,h)=>el('label',{class:'f'},l,el('input',{type:'number',id,step:'any'}),el('span',{class:'orig'},h));
- if(!box.dataset.ok){box.dataset.ok=1;box.replaceChildren(el('div',{class:'card'},el('h3',{},'Current DLL'),el('pre',{id:'dchk'},'checking...')),
+ if(!box.dataset.ok){box.dataset.ok=1;box.replaceChildren(el('div',{class:'card'},el('h3',{},'Current DLL'),el('p',{class:'hint'},'Built-in patch status is reported for the selected DLL. Use the controls below for settings you can change.'),el('pre',{id:'dchk'},'checking...')),
   el('div',{class:'card'},el('h3',{},'Patch'),el('p',{class:'hint'},'Commander max rank and command-tree nodes are set on the Commanders tab. Custom-module and commander DLL code is rebuilt automatically when you save a bundle or the commander tree.'),el('div',{class:'grid'},fld('d_repair_actions','Repair action shortcuts','Unique, automatically indexed shortcuts (1–16)'),el('label',{class:'f chk',title:'Existing saves pick up a raised MunitionSlots count in battle'},el('input',{type:'checkbox',id:'d_mun'}),'Munition load fix'),el('label',{class:'f chk',title:'Patches continue from the edited work-tree DLL unless you choose otherwise'},el('input',{type:'checkbox',id:'d_fresh',onchange:loadDll}),'Start from the original DLL (drops earlier patches)')),
    el('div',{class:'row',style:'margin-top:10px'},el('button',{class:'pri',id:'dgo',onclick:patchDll},'Patch DLL'),el('span',{id:'dmsg',class:'hint'}))),
   skirmishDllCard(), mechanicsDllCard(),
@@ -3987,15 +4102,17 @@ async function loadDll(){const box=$('#tab-dll');if(!state.info.ready){box.repla
  try{const r=await api('/api/dll/check'+($('#d_fresh').checked?'?fresh=1':''));$('#dchk').textContent=r.output+'\n(source: '+r.source+')'}catch(e){$('#dchk').textContent=e.message}}
 function mechanicsDllCard(){
  const refit=el('input',{type:'checkbox'}),drones=el('input',{type:'checkbox'}),magazine=el('input',{type:'checkbox'});
+ const turns=el('input',{type:'number',min:0,max:99,step:1,required:true});
  const status=el('span',{class:'hint'}),save=el('button',{class:'pri',disabled:true},'Save mechanics');
- const update=r=>{refit.checked=r.campaign_refit;drones.checked=r.drone_self_targeting;magazine.checked=r.magazine_loadout_display};
+ const update=r=>{refit.checked=r.campaign_refit;turns.value=r.campaign_refit_turns;drones.checked=r.drone_self_targeting;magazine.checked=r.magazine_loadout_display};
  api('/api/dll/mechanics',{}).then(r=>{update(r);save.disabled=false}).catch(e=>{status.textContent=e.message});
- save.onclick=async()=>{save.disabled=true;try{
-   update(await api('/api/dll/mechanics/save',{campaign_refit:refit.checked,drone_self_targeting:drones.checked,magazine_loadout_display:magazine.checked}));
+ save.onclick=async()=>{if(!turns.reportValidity())return;save.disabled=true;try{
+   update(await api('/api/dll/mechanics/save',{campaign_refit:refit.checked,campaign_refit_turns:turns.valueAsNumber,drone_self_targeting:drones.checked,magazine_loadout_display:magazine.checked}));
    status.textContent='Saved. Restart the game after installing the settings.';
  }catch(e){status.textContent=e.message}finally{save.disabled=false}};
  return el('div',{class:'card'},el('h3',{},'Mechanics'),
    el('label',{class:'f chk'},refit,'Campaign Mk II refit'),
+   el('label',{class:'f'},'Refit downtime in campaign turns (0 for immediate)',turns),
    el('label',{class:'f chk'},drones,'Allow drones to target their own ship'),
    el('label',{class:'f chk'},magazine,'Show expanded magazine capacity in the munition picker'),
    el('div',{class:'row'},save,status));
@@ -4598,7 +4715,7 @@ function specListControls(){
 function commanderRankCard(data){
  const num=(value,attrs={})=>el('input',{type:'number',step:1,value,...attrs});
  const add=num(0,{min:0}),growth=el('input',{type:'number',step:'any',value:'1.2',min:1}),every=el('input',{type:'checkbox',checked:true});
- const maxRank=num(data.rankCount,{min:1}),nodes=num('',{min:1,placeholder:'unchanged'}),step=num(1,{min:1}),first=num(1,{min:1});
+ const maxRank=num(data.rankCount,{min:5,max:100}),nodes=num('',{min:1,max:100,placeholder:'unchanged'}),step=num(1,{min:1,max:20}),first=num(1,{min:1,max:100});
  const dllState=el('pre',{},'Reading the DLL…'),msg=el('span',{class:'hint'}),table=el('pre',{},'');
  let dllMax=null,dllNodes=null;
  add.addEventListener('input',()=>{const n=Number(add.value)||0;maxRank.value=String(data.rankCount+Math.max(0,n))});
@@ -4614,6 +4731,14 @@ function commanderRankCard(data){
  const save=el('button',{class:'pri',onclick:async()=>{
   save.disabled=true;msg.className='hint';
   try{
+   for(const input of [add,growth,maxRank,nodes,step,first]){
+    if(!input.reportValidity())return;
+   }
+   if(nodes.value){
+    const last=Number(first.value)+(Number(nodes.value)-1)*Number(step.value);
+    if(!step.value||!first.value)throw new Error('Enter the first rank and rank spacing for the Command nodes.');
+    if(last>100)throw new Error('The last Command node would be at rank '+last+'. The highest supported rank is 100.');
+   }
    const extra=Math.max(0,Number(add.value)||0),log=[];
    if(extra){msg.textContent='Adding '+extra+' ranks to the level data…';await runCommanderTool('setcommanders',{add:String(extra),xp_growth:growth.value,every_level:every.checked});log.push('added '+extra+' ranks')}
    const patch={};
@@ -4633,7 +4758,7 @@ function commanderRankCard(data){
   el('p',{class:'hint'},'Ranks live in the level data; the rank cap and Command-column node count are hard-coded in the DLL. Saving here does both so they stay in step.'),
   dllState,
   el('h4',{},'Level data'),el('div',{class:'grid'},field('Ranks to add',add,'0 keeps the current '+data.rankCount),field('XP growth per new rank',growth,'Each new rank costs this much more XP than the previous'),el('label',{class:'f chk'},every,'Fleet-size trait at every rank (leadership interval 1)')),
-  el('h4',{},'DLL'),el('div',{class:'grid'},field('Max rank',maxRank,'Follows the level rank count'),field('Command-tree nodes',nodes,'Game default 4; 10 = one per rank 1–10'),field('Ranks between nodes',step),field('First node at rank',first)),
+  el('h4',{},'DLL'),el('div',{class:'grid'},field('Max rank',maxRank,'Follows the level rank count'),field('Command-tree nodes',nodes,'Up to 100 nodes. The final node must fall at rank 100 or earlier.'),field('Ranks between nodes',step),field('First node at rank',first)),
   el('div',{class:'row',style:'margin-top:10px'},save,revert,msg),details);
 }
 async function loadCommanders(){
@@ -4652,13 +4777,24 @@ async function loadCommanders(){
   const preview=el('div',{class:'cmd-tree-scroll'}),trees=el('div',{class:'cmd-choice-scroll'}),abilityCards=el('div',{class:'cmd-ability-scroll'});
   const save=el('button',{class:'pri',onclick:saveCommanders},'Save commander tree');
   const customAbilityCard=buildCustomAbilityForm();
-  editor.append(intro,commanderRankCard(data),customAbilityCard,el('div',{class:'card'},el('h3',{},'Commander tree preview'),preview,el('h3',{},'Edit subsystem choices ('+data.abilities.length+' known abilities)'),el('p',{class:'hint'},'The game data stores which abilities each subsystem can offer. Set each ability’s unlock rank in the ability list; assignments are saved with the work DLL.'),specListControls(),trees),el('div',{class:'card'},el('h3',{},'Ability effect values ('+data.abilities.length+')'),el('p',{class:'hint'},'All '+data.abilities.length+' ability records currently present in the configured level data are listed below, including their bonus values and unlock ranks.'),abilityCards),
+  editor.append(intro,commanderRankCard(data),customAbilityCard,el('div',{class:'card'},el('h3',{},'Commander tree preview'),preview,el('h3',{},'Edit subsystem choices ('+data.abilities.length+' known abilities)'),el('p',{class:'hint'},'The game data stores which abilities each subsystem can offer. Set each ability’s Tree row and Unlock rank in the ability list. Tree row changes where the ability appears in the game’s Captain column.'),specListControls(),trees),el('div',{class:'card'},el('h3',{},'Ability effect values ('+data.abilities.length+')'),el('p',{class:'hint'},'All '+data.abilities.length+' ability records currently present in the configured level data are listed below, including their bonus values and unlock ranks.'),abilityCards),
    el('div',{class:'card'},save,status));
   function drawPreview(){
    const branches=el('div',{class:'cmd-tree-branches'});
    for(const s of data.subsystems){
     const branch=el('div',{class:'cmd-tree-branch'},el('span',{class:'cmd-tree-branch-title'},s.name));
-    for(const id of allocations[s.id]){const a=abilityById[id];branch.append(el('div',{class:'cmd-tree-node'},a?'#'+id+' '+a.name:'Missing ability #'+id,a?el('span',{class:'cmd-tree-effect'},a.effect+' · '+a.bonus):null))}
+    const defaults=[3,6,10];
+    const nodes=allocations[s.id].map((id,index)=>{
+     const a=abilityById[id];
+     return {id,a,row:a?.treeRow||(a?.unlockRank?Number(a.unlockRank)+1:defaults[Math.min(index,2)])};
+    });
+    if(nodes.some(({a})=>a?.treeRow))nodes.sort((left,right)=>left.row-right.row);
+    let previous=0;
+    for(const {id,a,row} of nodes){
+     previous=Math.max(previous+1,row);
+     branch.append(el('div',{class:'cmd-tree-node'},a?'#'+id+' '+a.name:'Missing ability #'+id,
+      a?el('span',{class:'cmd-tree-effect'},'Row '+previous+' · '+a.effect+' · '+a.bonus):null));
+    }
     branches.append(branch);
    }
    preview.replaceChildren(el('div',{class:'cmd-tree-root'},'Commander abilities'),branches);
@@ -4682,19 +4818,22 @@ async function loadCommanders(){
   }
   function buildCustomAbilityForm(){
    const name=el('input',{type:'text',maxlength:80,placeholder:'Ability name'});
-   const target=el('select',{},[...data.abilities.filter(a=>!a.custom&&a.id>=3&&a.id<=20).map(a=>el('option',{value:a.id},a.effect+' — '+a.name)),el('option',{value:30},'Tylium per turn')]);
+   const target=el('select',{},[...data.abilities.filter(a=>!a.custom&&a.id>=3&&a.id<=20).map(a=>el('option',{value:a.id},a.effect+' — '+a.name)),el('option',{value:30},'Tylium per turn'),...data.subsystems.map(s=>el('option',{value:40+s.id},'Cross-Training — '+s.name)),el('option',{value:47},'Posture Discipline')]);
    const mode=el('select',{},el('option',{value:'flat'},'Flat amount'),el('option',{value:'percentage'},'Percentage'));
    const bonus=el('input',{type:'number',step:'any',value:0});
    const flagship=el('input',{type:'checkbox'});
-   const syncEconomyFields=()=>{
+   const syncEffectFields=()=>{
     const economy=Number(target.value)===30;
-    mode.disabled=flagship.disabled=economy;
+    const fraction=Number(target.value)>=40;
+    mode.disabled=flagship.disabled=economy||fraction;
     bonus.step=economy?'1':'any';
-    bonus.min=economy?'0':'';
+    bonus.min=economy||fraction?'0':'';
+    bonus.max=fraction?'1':'';
+    if(fraction){mode.value='percentage';flagship.checked=false;bonus.value=Number(target.value)===47?'0.25':'0.5'}
     if(economy){mode.value='flat';flagship.checked=false}
    };
-   target.addEventListener('change',syncEconomyFields);
-   syncEconomyFields();
+   target.addEventListener('change',syncEffectFields);
+   syncEffectFields();
    const desc=el('textarea',{rows:2,placeholder:'What this ability does'});
    const subsystem=el('select',{},data.subsystems.map(s=>el('option',{value:s.id},s.name)));
    const message=el('p',{class:'hint'});
@@ -4707,9 +4846,11 @@ async function loadCommanders(){
     if(!name.value.trim()){message.className='msg-bad';message.textContent='Enter an ability name.';return}
     if(!bonus.reportValidity()||!Number.isFinite(bonus.valueAsNumber))return;
     const economy=targetId===30;
-    const effect=economy?'Tylium per turn':data.abilities.find(a=>a.id===targetId).effect;
+    const posture=targetId===47;
+    const cross=targetId>=40&&!posture;
+    const effect=economy?'Tylium per turn':cross||posture?target.options[target.selectedIndex].text:data.abilities.find(a=>a.id===targetId).effect;
     const ability={id,name:name.value.trim(),effect:economy?effect:effect+' · '+kind,custom:true,target:targetId,mode:kind,unlockRank:1,
-      titleText:name.value.trim(),descriptionText:desc.value.trim()||(economy?'Earns '+bonus.value+' Tylium each campaign turn while commanding a fleet.':'Adds '+bonus.value+' '+kind+' bonus to '+effect+'.'),
+      titleText:name.value.trim(),descriptionText:desc.value.trim()||(economy?'Earns '+bonus.value+' Tylium each campaign turn while commanding a fleet.':posture?'Reduces subsystem posture penalties by '+(Number(bonus.value)*100)+'% across the fleet. Stacks up to 100%.':cross?'Applies '+(Number(bonus.value)*100)+'% of the officer’s Fleet Strength to '+data.subsystems.find(s=>s.id===targetId-40).name+' across the fleet, rounded down.':'Adds '+bonus.value+' '+kind+' bonus to '+effect+'.'),
       titleId:0,descriptionId:0,displayType:kind==='percentage'?1:0,flagship:isFlagship,bonus:bonus.valueAsNumber};
     newAbilities.push({...ability});data.abilities.push(ability);abilityById[id]=ability;
     allocations[Number(subsystem.value)].push(id);drawTrees();drawAbilities();
@@ -4718,19 +4859,22 @@ async function loadCommanders(){
    }},'Add ability to selected subsystem');
    const field=(label,input)=>el('label',{class:'f'},label,input);
    return el('div',{class:'card'},el('h3',{},'Create a commander ability'),el('p',{class:'hint'},'Choose one of the game’s stat calculation paths. Flat bonuses add a value; percentage bonuses multiply the calculated value. A custom ability is assigned a unique effect ID and can then be placed in the tree.'),
-    el('div',{class:'grid'},field('Ability name',name),field('Effect',target),field('Modifier',mode),field('Bonus amount',bonus),field('Subsystem branch',subsystem),field('Description',desc),el('label',{class:'f chk'},flagship,'Flagship only')),
+    el('div',{class:'grid'},field('Ability name',name),field('Effect',target),field('Modifier',mode),field('Bonus amount (Cross-Training or Posture Discipline from 0 to 1)',bonus),field('Subsystem branch',subsystem),field('Description',desc),el('label',{class:'f chk'},flagship,'Flagship only')),
     el('div',{class:'row'},create,message));
   }
   function drawAbilities(){
    abilityCards.replaceChildren(...data.abilities.map(a=>{
     const bonus=el('input',{type:'number',step:'any',value:a.bonus,'data-ability':a.id,'data-field':'bonus'});
     const unlock=el('select',{'data-ability':a.id,'data-field':'unlockRank'},[el('option',{value:''},'Use game default'),...Array.from({length:data.rankCount},(_,i)=>el('option',{value:i+1},'Rank '+(i+1)))]);unlock.value=a.unlockRank==null?'':String(a.unlockRank);
+    unlock.onchange=()=>{a.unlockRank=Number(unlock.value)||null;drawPreview()};
+    const row=el('input',{type:'number',min:1,max:data.rankCount,step:1,placeholder:'Automatic','data-ability':a.id,'data-field':'treeRow',value:a.treeRow??''});
+    row.oninput=()=>{a.treeRow=row.valueAsNumber||null;drawPreview()};
     const display=el('select',{'data-ability':a.id,'data-field':'displayType',disabled:a.custom},['Regular','Percentage','Per tick'].map((x,i)=>el('option',{value:i},x)));display.value=a.displayType;
     const flagship=el('input',{type:'checkbox',checked:a.flagship,'data-ability':a.id,'data-field':'flagship',disabled:a.custom});
     const title=el('input',{type:'number',min:0,step:1,value:a.titleId,'data-ability':a.id,'data-field':'titleId'});
     const desc=el('input',{type:'number',min:0,step:1,value:a.descriptionId,'data-ability':a.id,'data-field':'descriptionId'});
     return el('div',{class:'card'},el('h3',{},'#'+a.id+' '+a.name),el('p',{class:'hint'},a.effect),el('div',{class:'grid'},
-     el('label',{class:'f'},'Bonus amount',bonus),el('label',{class:'f'},'Unlock rank',unlock),el('label',{class:'f'},'Display style',display),el('label',{class:'f chk'},flagship,'Applies to flagship'),
+     el('label',{class:'f'},'Bonus amount',bonus),el('label',{class:'f'},'Unlock rank',unlock),el('label',{class:'f'},'Tree row',row),el('label',{class:'f'},'Display style',display),el('label',{class:'f chk'},flagship,'Applies to flagship'),
      el('label',{class:'f'},'Title localisation ID',title),el('label',{class:'f'},'Description localisation ID',desc)));
    }));
   }
@@ -4746,8 +4890,12 @@ async function loadCommanders(){
      return {...a,bonus:Number(value('bonus'))}});
     const assignments=Object.fromEntries(Object.entries(allocations).map(([k,v])=>[k,[...v]]));
     const unlockRanks=Object.fromEntries(data.abilities.map(a=>[a.id,editor.querySelector('[data-ability="'+a.id+'"][data-field="unlockRank"]').value||null]));
-    const result=await api('/api/commanders/save',{assignments,abilities,newAbilities:pendingAbilities,unlockRanks,fresh:$('#fresh').checked});
-    status.className='msg-ok';status.textContent='Saved commander tables and ability unlock ranks to the work folder: '+result.files.join(', ')+(result.dll?' and built '+result.dll:'')+(result.backup?' · backup: '+result.backup:'');
+    const rows=[...editor.querySelectorAll('[data-field="treeRow"]')];
+    const invalidRow=rows.find(row=>!row.checkValidity());
+    if(invalidRow){invalidRow.reportValidity();save.disabled=false;status.textContent='Enter a valid tree row.';return}
+    const treeRows=Object.fromEntries(rows.map(row=>[row.dataset.ability,row.value||null]));
+    const result=await api('/api/commanders/save',{assignments,abilities,newAbilities:pendingAbilities,unlockRanks,treeRows,fresh:$('#fresh').checked});
+    status.className='msg-ok';status.textContent='Saved commander tables, unlock ranks, and tree rows to the work folder: '+result.files.join(', ')+(result.dll?' and built '+result.dll:'')+(result.backup?' · backup: '+result.backup:'');
     await loadCommanders();
    }catch(error){status.className='msg-bad';status.textContent=error.message;save.disabled=false}
   }

@@ -273,7 +273,12 @@ def set_command_nodes(src, n, step, dst, first=1):
     d = bytearray(open(src, "rb").read()); r = _cmd_sites(d)
     if not r: raise SystemExit("command-nodes patch: expected 4 sites - this DLL build differs, nothing written")
     T, sites = r
-    if n is not None and not (1 <= n <= 60 and 1 <= step <= 20 and 1 <= first <= 60 and first + 1 + (n - 1) * step <= 100): raise SystemExit("--command-nodes must be 1-60, --command-step 1-20, --command-first-rank 1-60")
+    if n is not None:
+        if not (1 <= n <= 100 and 1 <= step <= 20 and 1 <= first <= 100):
+            raise SystemExit("Command nodes must be 1–100, rank spacing 1–20, and first rank 1–100.")
+        last = first + (n - 1) * step
+        if last > 100:
+            raise SystemExit(f"The last Command node would be at rank {last}. The highest supported rank is 100.")
     for pos, ln, kind, _ in sites:
         new = _cmd_bytes(kind, T, n, step, n is None, first + 1); assert len(new) == ln, kind; d[pos:pos + ln] = new
     with open(dst, "wb") as f:
@@ -282,6 +287,51 @@ def set_command_nodes(src, n, step, dst, first=1):
         if hasattr(os, 'fsync'):
             os.fsync(f.fileno())
     print("command skill nodes -> %s -> %s" % ("original (4 nodes, at commander rank 1/3/5/7)" if n is None else "%d nodes, at commander rank %s" % (n, ", ".join(str(first + i * step) for i in range(min(n, 10))) + (" ... %d" % (first + (n - 1) * step) if n > 10 else "")), dst))
+
+
+# These patches ship in the rebuilt DLL. Their gameplay settings, if any,
+# remain in the mechanics, commander, or ship editors.
+BUILT_IN_PATCHES = (
+    ("3:2 fullscreen resolution support", (b"GetThreeByTwoAspectLimit",)),
+    ("Deployment commander trait scroll box", (b"SetDeploymentCommanderTitle", "Deployment Commander Skills Scroll".encode("utf-16le"))),
+    ("Battle HUD layout and repair-drone controls", (b"CustomBattleHud",)),
+    ("Dynamic repair bay slots", (b"CustomRepairBaySlots",)),
+    ("Commander unlock ranks, tree rows, and respec", (b"CustomCommanderAbilityLevels", b"PlaceRespecButton", b"OrderTreeRows")),
+    ("Custom commander stat bonuses", (b"CustomCommanderStatModifiers",)),
+    ("Commander Tylium and Quorum income display", (b"GrantTurnTylium", b"IncludeQuorumIncome")),
+    ("Commander Cross-Training", (b"ApplyCrossTraining",)),
+    ("Commander Posture Discipline", (b"MitigatePosturePenalty",)),
+    ("Campaign and skirmish fleet limits", (b"CustomSkirmishFleetCap",)),
+    ("Campaign Mk II refit", (b"CustomCampaignRefit",)),
+    ("Timed campaign refit", (b"DeadlockRefitShip", b"CompleteQueuedRefit")),
+    ("Crew subsystem modifiers", (b"CustomSubsystemModifiers",)),
+    ("Module subsystem scaling", (b"CustomModuleSubsystems",)),
+    ("Custom jamming", (b"CustomJamming",)),
+    ("Stealth targeting fallback", (b"CustomStealthFallback",)),
+    ("Custom magazine and loadout preview", (b"CustomMagazineCapacityModule", b"LoadoutStats")),
+    ("Mercury Mk II salvo timing", (b"FitMercurySalvoDelay",)),
+    ("Custom armour repair", (b"CustomArmourRepairModule",)),
+    ("Custom armour repair drones", (b"CustomArmourRepairDroneModule", b"CustomArmourRepairDroneAction", b"CustomArmourRepairDrones")),
+    ("Custom drone resupply", (b"CustomDroneResupplyModule",)),
+    ("Custom squadron replacement", (b"CustomSquadronReplacementModule",)),
+    ("Instant Plating", (b"CustomInstantPlatingModule", b"CustomInstantPlatingAction")),
+    ("EMP Pulse", (b"CustomEmpPulseModule", b"CustomEmpPulseAction")),
+    ("Targeted EMP", (b"CustomTargetedEmpModule", b"CustomTargetedEmpAction")),
+    ("Vortex Crush", (b"CustomVortexCrushModule", b"CustomVortexCrushAction")),
+)
+
+
+def built_in_patch_status(path, data):
+    for label, markers in BUILT_IN_PATCHES:
+        yield label, "present" if all(marker in data for marker in markers) else "not detected"
+    cancellation = _method_il(path, "MOJBPAOMBKP", "Cancel")
+    if cancellation == b"\x2a":
+        status = "not detected"
+    elif cancellation and re.match(rb"\x02\x28...\x06\x3a", cancellation, re.S):
+        status = "present"
+    else:
+        status = "unknown"
+    yield "Missile salvo cancellation fix", status
 
 
 def check(dll):
@@ -299,6 +349,9 @@ def check(dll):
         try: fn([dll, "--check", "--dst", "-"])
         except SystemExit as e:
             if e.code not in (0, None): print(e)
+    print("\nBuilt-in DLL patches:")
+    for name, status in built_in_patch_status(dll, d):
+        print(f"  {name}: {status}")
 
 
 def skirmish_settings_path(out=None, existing=False):
@@ -324,6 +377,7 @@ def mechanics_command(argv):
     parser = argparse.ArgumentParser(prog="deadlock dll mechanics")
     config.add_path_args(parser, "out", "bundles")
     parser.add_argument("--campaign-refit", choices=("on", "off"))
+    parser.add_argument("--campaign-refit-turns", type=int, choices=range(100), metavar="0–99")
     parser.add_argument("--drone-self-targeting", choices=("on", "off"))
     parser.add_argument("--magazine-loadout-display", choices=("on", "off"))
     parser.add_argument("--magazine-bundle", metavar="SHIP_BUNDLE",
@@ -333,7 +387,10 @@ def mechanics_command(argv):
     path = folder / mechanics.FILE
     game = config.setting("bundles", args.bundles, required=False)
     settings = mechanics.read(path if path.is_file() or not game else Path(game) / mechanics.FILE)
-    changes = {key: getattr(args, key) == "on" for key in mechanics.DEFAULTS if getattr(args, key) is not None}
+    changes = {key: getattr(args, key) == "on" for key, default in mechanics.DEFAULTS.items()
+               if type(default) is bool and getattr(args, key) is not None}
+    if args.campaign_refit_turns is not None:
+        changes["campaign_refit_turns"] = args.campaign_refit_turns
     if changes:
         settings.update(changes)
         mechanics.write(path, settings)
@@ -342,7 +399,7 @@ def mechanics_command(argv):
         (folder / filename).write_text(value, encoding="ascii")
         print("Magazine loadout preview:", folder / filename)
     for key, value in settings.items():
-        print(key + ": " + ("on" if value else "off"))
+        print(key + ": " + (("on" if value else "off") if type(value) is bool else str(value)))
 
 
 def main():
@@ -407,12 +464,12 @@ def main():
             print(e.code); return
         cur = nxt
     if a.cmd == "patch":
-        if a.max_rank is None and not a.command_nodes and not a.munition_load and a.repair_bay_actions is None:
+        if a.max_rank is None and a.command_nodes is None and not a.munition_load and a.repair_bay_actions is None:
             ap.error("give at least one patch option")
         if a.repair_bay_actions is not None and not 1 <= a.repair_bay_actions <= 16:
             ap.error("--repair-bay-actions must be between 1 and 16")
         if a.max_rank is not None: nxt = os.path.join(tmp, "c.dll"); set_max_rank(cur, a.max_rank, nxt); cur = nxt
-        if a.command_nodes: nxt = os.path.join(tmp, "d.dll"); set_command_nodes(cur, a.command_nodes, a.command_step, nxt, a.command_first_rank); cur = nxt
+        if a.command_nodes is not None: nxt = os.path.join(tmp, "d.dll"); set_command_nodes(cur, a.command_nodes, a.command_step, nxt, a.command_first_rank); cur = nxt
         if a.munition_load: step(_dll_munition, [], "e.dll")
         if a.repair_bay_actions is not None:
             step(_dll_repair_bay_key, ["--actions", str(a.repair_bay_actions)], "f.dll")

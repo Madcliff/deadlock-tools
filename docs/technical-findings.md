@@ -65,6 +65,20 @@ alone. Rank, command-node and munition-load patches find their sites by byte pat
 
 The level DataTables hold subsystem-to-ability choice arrays, `CaptainSkill` definitions, and `CommanderSpecialisationBonusAmount` values. The Commanders page reads all ability records in the configured level data, reallocates subsystem choices, edits bonuses/display/localization metadata, and provides separate scroll areas for the tree, choices, and ability list. Each ability can be assigned an unlock rank. The game DLL originally uses a three-entry, slot-indexed rank array; the per-ability hook now also handles branches with more than three choices, falling back to the last vanilla gate for additional entries. This matters for the GOG CIC branch, which has four choices (including `Gift of Olympus`); without the hook its fourth choice indexes beyond the game's three rank gates and can prevent the branch from rendering. The editor now builds that hook automatically when a saved branch has more than three choices, even if no custom unlock rank was assigned. Rank assignments are saved in `.deadlock-tools/commander_ability_levels.json`. The shared Command-column node schedule remains controlled separately by DLL settings. The editor can create custom flat or percentage modifiers for native ship-stat paths; each gets a unique serialized ID, a bonus row, localized title/description strings, and a matching DLL stat hook. Economy, leadership, and XP effects are not exposed as custom stat modifiers. Saves update matching level tables and work-tree DLL/resources files with backups. New abilities and their presentation still need an in-campaign check.
 
+Captain ability rows normally come from the same native rank value used by the unlock gate.
+`PromotionSelectWidget.PJOOHKHGGFA` uses that value to add blank widgets ahead of the Captain node.
+The row override intercepts that presentation call only. The promotion widget orders Captain nodes
+by requested row when a visible override is present, preserving branch choice order for ties.
+Nodes requesting the same row occupy successive rows. Blank editor fields use the native row.
+Row overrides travel with unlock settings and survive a Save ship DLL rebuild.
+
+The compact **Respec** action appears beside the selected officer’s native Promote and Assign controls.
+Its draft controls are shown above the skill tree only while a respec is active. The Academy respec controls rebuild an officer's skill allocation on a detached `CommanderData`
+copy. It starts at rank 1 with the initial Fleet Strength point and uses the native promotion
+offers (`OPHEFGLELFC.NJDJOFENMNG`) up to the original rank. A rank with no eligible offer is skipped.
+Only the three skill fields are committed. Lower Command allocations are checked against the
+assigned fleet's point limit. The original officer rank, XP, and specialisation are preserved.
+
 The tool reads the game's XOR-wrapped UnityFS bundles and the serialized type trees inside them. An ability transfer can require several pieces: a serialized module, its action component, a free menu position, ownership links back to the correct GameObjects, and external assets. A copied reference may exist in the file and still be unresolved in Unity if the prefab's preload metadata omits its dependencies.
 
 ### Deploy Plating
@@ -103,3 +117,10 @@ The installed Mercury has a `DeployPlatingModule`, but its ship database record 
 The donor-based options use local game assets. Defender supplies turnaround repair, technical support, and reinforcement. Celestra supplies targeted munition resupply and plating. Turnaround repair needs a suitable docking bay. The Defender's Raptor-related actions need an appropriate bay and squadron. Resupply has two stock buttons in its submenu. The tool uses the existing Abilities submenu where available and checks for a free position. Serialized component checks establish that links are present in the output, while skirmish testing establishes whether the game executes the action.
 
 See [Editing and installing a mod](workflows.md) for procedures and [Command-line reference](cli-reference.md) for commands.
+
+The campaign load migration `CampaignManager.CLCLBJDPLDP(CommanderData)` replaces Charismatic
+(ability ID 0) with Custodian (ID 10) for CIC officers. The commander DLL now skips this migration
+when the active CIC branch explicitly offers Charismatic. Existing saves already rewritten by the
+migration need the missing ability restored separately.
+
+Extended Command trees can contain more nodes than the serialized `CommandSkills` array has icon records. The Academy's `SkillSelectWidget` indexes that array by display row. The patched widget reuses the last serialized icon for extra rows and keeps their actual Command rank for labels and fleet points. The Respec button is placed after tree configuration and again when the tree first awakens if it was configured while inactive.

@@ -99,8 +99,12 @@ public class CustomEmpPulseModule : EventReceiverBehaviour, GFHJMNJPKPC, FNHOFNE
     public int ApplyPulse(ShipInfo source, BattleManager battle, int round)
     {
         return ApplyPulseAt(source, battle, source == null ? Vector3.zero : source.transform.position,
-            range, round, true, true);
+            EffectiveRadius, round, true, true);
     }
+
+    protected virtual int RadiusStat => CustomModuleSubsystems.EmpRadius;
+    protected virtual int DamageStat => CustomModuleSubsystems.EmpDamage;
+    protected float EffectiveRadius => CustomModuleSubsystems.Scale(range, this, RadiusStat);
 
     protected int ApplyPulseAt(ShipInfo source, BattleManager battle, Vector3 centre, float radius,
         int round, bool checkCooldown, bool consumeCooldown, float shipQueryRange = -1f,
@@ -109,7 +113,7 @@ public class CustomEmpPulseModule : EventReceiverBehaviour, GFHJMNJPKPC, FNHOFNE
         if (source == null || battle == null || (checkCooldown && TurnsUntilReady(round) > 0)) return 0;
 
         radius = Mathf.Max(0f, radius);
-        float damage = Mathf.Max(0f, subsystemDamage);
+        float damage = Mathf.Max(0f, CustomModuleSubsystems.Scale(subsystemDamage, this, DamageStat));
         int duration = Mathf.Max(1, recoveryTicks);
         if (radius <= 0f) return 0;
         if (consumeCooldown) lastUsedRound = round;

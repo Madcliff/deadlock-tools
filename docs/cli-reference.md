@@ -42,7 +42,7 @@ Run `python -m deadlock_tools shipdb COMMAND [ARGS]`. Provide `--levels` with th
 | `fleeticons [--factory FACTORY]` | List the fleet icon table. |
 | `fleeticon TARGETS SOURCE [--factory FACTORY] [--add-missing]` | Copy a prefab reference to one or more targets. `--add-missing` creates absent factory entries for cloned ships. |
 | `commanders` | Show ranks, XP, leadership intervals, traits, and specialisations. |
-| `setcommanders [--add N] [--xp-growth F] [--every-level]` | Extend the commander rank tables. Pair this with a DLL rank-cap patch. |
+| `setcommanders [--add N] [--xp-growth F] [--every-level]` | Extend the commander rank tables. XP growth compounds on the previous promotion cost. The tool checks every table against the signed 32-bit XP limit (2,147,483,647) before writing. Pair this with a DLL rank-cap patch. |
 | `fixspecs [--revert-specs]` | Repair the commander specialisation lists or restore the shipped Tactician list. |
 | `squadrons [NAME]` | List every squadron (fighters, hull pool, per-fighter hull, max speed, loss thresholds), or show every editable field of one. |
 | `setsquadron NAME FIELD VALUE ...` | Set `MaxShipCount` (1–16; resizes thresholds and formation), `ShipLoss 2,4,8,...`, `HullFactor`, `FighterHull`, or any squadron field (`MaxVelocity`, `MaxHullPoints`, `RetreatDistance`, `launchVelocity` ...). Match part of a name or use `all`. See [docs/game/squadrons.md](game/squadrons.md). |
@@ -77,7 +77,7 @@ Run `python -m deadlock_tools weapons BUNDLE [OPTIONS]`. Use a file path or a na
 | Flak field | `--flak FIELD=VALUE` (repeatable), editing the ship's FlakField: `BaseDamagePerTick.HullDamage` / `ArmourDamage` / `SubSystemDamage` / `SubsystemSpreadCount` / `SubsystemSpreadDamage` / `AppliesIrradiatedStatus` / `IrradiatedTurns` / `IrradiatedPercentage` / `Range`, `FlakRange.Min` / `FlakRange.Max`, `FlakAreaLength`, `FlakAreaRadius`, `FlakExplosionsPerTick`. Unknown fields, negative values and a Max below Min are refused; a Min above Max raises Max to Min + 1. Only ships that already have flak. `--inspect` lists the values. See [game/flak.md](game/flak.md) |
 | Jamming (Cylon Wardriver's Jamming mode) | `--jamming`, `--jam-range` (default 500), `--jam-missile-chance` (0-1, default 0.6); run again to change the settings. `--jam-speed`, `--jam-evade`, `--jam-accuracy` (number or `global`): the penalties this ship's jamming gives, written to `deadlock-jamming.txt` next to the output bundle (needs the custom-module DLL's CustomJamming) |
 | Custom ship modules | `--custom-armour-repair`, `--custom-squadron-replacement`, `--custom-drone-resupply`, `--custom-magazine-capacity`, `--custom-emp-pulse`, `--custom-targeted-emp` |
-| Module subsystems (which subsystems drive Hull Resin, Munition Factory and the custom modules) | `--module-subsystem MODULE:SOURCE:MIN:MAX` (repeatable; replaces the ship's list), `--clear-module-subsystems`. `--inspect` lists them. See [docs/game/subsystems.md](game/subsystems.md#module-subsystems) |
+| Module subsystems (link a specific ability stat to subsystem health) | `--module-subsystem MODULE:SOURCE:MIN:MAX` (repeatable; replaces the ship's list), `--clear-module-subsystems`. `--inspect` lists them. See [ability stat codes and examples](game/subsystems.md#module-subsystems) |
 | Subsystem crew modifiers | `--subsystem-modifier STAT:SOURCE:MIN:MAX` (repeatable; replaces the ship's list), `--clear-subsystem-modifiers`. `--inspect` lists them. See [docs/game/subsystems.md](game/subsystems.md) |
 | Micro-FTL | `--mini-jump`, `--jump-range`, `--jump-delay`, `--jump-duration`, `--jump-cooldown` |
 | Predictive Augury | `--augury`, `--augury-uses` |
@@ -142,12 +142,12 @@ includes this support.
 
 ## DLL patches
 
-Run `python -m deadlock_tools dll check` to inspect the staged DLL or configured source. An explicit DLL path inspects that file directly.
+Run `python -m deadlock_tools dll check` to inspect the staged DLL or configured source. An explicit DLL path inspects that file directly. The report includes the detected built-in patches, commander limits, munition load, repair shortcuts, and fleet limits. Built-in patch presence and runtime settings are reported independently.
 
 | Patch option | Purpose | Revert option |
 |---|---|---|
 | `--max-rank N` | Set the commander cap. | `--max-rank` |
-| `--command-nodes N` | Set the number of command nodes. Optionally set `--command-step` and `--command-first-rank`. | `--command-nodes` |
+| `--command-nodes N` | Set 1–100 Command nodes. Optionally set `--command-step` (1–20) and `--command-first-rank` (1–100). The final node must fall at rank 100 or earlier. | `--command-nodes` |
 | `--munition-load` | Rebuild an existing save's munition list when it is shorter than the ship's new slot count. | `--munition-load` |
 | `--skirmish-ships N` | Ships per skirmish / multiplayer fleet (1–99), overriding the level data's `maxShips` (stock 10). Written to `StreamingAssets/deadlock-fleet.txt`, read by the custom-module DLL. | `--skirmish-ships` alone |
 | `--fleet-caps A,B` | Extra skirmish PvP / co-op fleet-point cap choices (default `32000,64000`; `none` for none). The largest is also the fleet save limit. Same file. | `--fleet-caps` alone |
@@ -187,8 +187,50 @@ Use `dll mechanics` to show the current mechanics settings. These options are re
 | Option | Default | Effect |
 |---|---|---|
 | `--campaign-refit on\|off` | Off | Enables right-click refit on eligible Jupiter and Mercury Mk I ship names in the campaign fleet panel. |
+| `--campaign-refit-turns 0–99` | 2 | Campaign turns the refitting ship spends at the shipyard. Zero upgrades in place immediately. |
 | `--drone-self-targeting on\|off` | On | Allows eligible Deploy Plating, Hull Repair Drone, and Armour Repair Drone users to target their own ship. |
 | `--magazine-loadout-display on\|off` | On | Shows the selected ship's base Magazine Capacity multiplier in the munition picker. |
 | `--magazine-bundle PATH` | | Reads an edited ship bundle and writes its munition picker preview. Save ship writes this file automatically. |
 
 Install the rebuilt custom-module DLL and its corresponding work-tree StreamingAssets changes together.
+
+Edit these ship prefab fields with `weapons BUNDLE --prefab-fields`, for example
+`--prefab-fields '{"ShipInfo.MaxCombatantStrength":200,"ShipInfo.AllowBoarding":true}'`.
+`ShipInfo.MaxCombatantStrength` is a boarding defence strength pool before crew and flagship bonuses.
+
+
+### Commander ability positions
+
+`python -m deadlock_tools gui --commander-tree-rows rows.json` saves the Captain column's
+visual row overrides using the configured game inputs and work folder. The JSON maps ability IDs
+to 1-based rows. For example, `{"9": 4, "10": 8}` sets those two rows. The file replaces the
+override mapping. Omit an ability or use `null` to keep automatic positioning. Unlock ranks and
+branch assignments are read from the current work data. This is also available under
+**Commanders → Ability effect values → Tree row**.
+
+
+### Commander Cross-Training
+
+`python -m deadlock_tools gui --commander-cross-training spec.json` adds one Captain ability and
+assigns it to the specified branch. Example JSON:
+
+```json
+{"name":"Engineering Cross-Training","subsystem":3,"branch":0,"share":0.5,"unlockRank":5}
+```
+
+`subsystem` is the recipient and `branch` is where the ability is offered. Both use game subsystem IDs
+0 CIC, 1 Navigation, 2 Fire Control, 3 Engineering, 4 Tech Bay, 5 Hangar, 6 Armoury.
+`share` defaults to 0.5 and accepts 0–1. `unlockRank` defaults to 1. The editor offers the same
+effects under **Commanders → Create a commander ability → Effect**.
+
+### Commander Posture Discipline
+
+Run `python -m deadlock_tools gui --commander-posture-discipline spec.json` to add a fleet-wide Captain ability. Example:
+
+```json
+{"name":"Posture Discipline","branch":0,"reduction":0.25,"unlockRank":1}
+```
+
+`branch` uses the subsystem IDs above. `reduction` accepts 0–1 and defaults to 0.25.
+`unlockRank` defaults to 1. Repeat with different names to add stackable variants. The same
+effect is available under **Commanders → Create a commander ability → Effect**.

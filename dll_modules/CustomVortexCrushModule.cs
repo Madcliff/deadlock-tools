@@ -15,6 +15,8 @@ public sealed class CustomVortexCrushModule : EventReceiverBehaviour, ADEMJMJBKO
     [SerializeField] public bool friendlyFire = true;
     [SerializeField] public float hullOverflowPercent = 25f;
 
+    private float EffectiveRadius => CustomModuleSubsystems.Scale(radius, this, CustomModuleSubsystems.VortexRadius);
+
     private static readonly List<CustomVortexCrushModule> Active = new List<CustomVortexCrushModule>();
     private static readonly BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     private static readonly FieldInfo PathField = typeof(MovementAgent).GetField("Path", Instance);
@@ -61,10 +63,10 @@ public sealed class CustomVortexCrushModule : EventReceiverBehaviour, ADEMJMJBKO
         selecting = true;
         battle = manager;
         source.ShowPCMVisualisers(true);
-        float range = Mathf.Max(0f, targetRange);
+        float range = Mathf.Max(0f, CustomModuleSubsystems.Scale(targetRange, this, CustomModuleSubsystems.VortexRange));
         if (battle.StartSelectPCMLocation(source.transform, this, range, range, LJPOLGLDKBA.ColonialPCM))
         {
-            Notify("Vortex Crush: select the centre. Pull radius: " + Mathf.Max(0f, radius) + ".");
+            Notify("Vortex Crush: select the centre. Pull radius: " + Mathf.Max(0f, EffectiveRadius) + ".");
             return true;
         }
         ClearSelection();
@@ -98,7 +100,7 @@ public sealed class CustomVortexCrushModule : EventReceiverBehaviour, ADEMJMJBKO
     {
         if (!queued) return;
         queued = false;
-        if (source == null || !source.LGGHLAEAKEP || battle == null || !(radius > 0f)) return;
+        if (source == null || !source.LGGHLAEAKEP || battle == null || !(EffectiveRadius > 0f)) return;
         lastUsedRound = battle.PCFKLFGBAHP;
         if (!Active.Contains(this)) Active.Add(this);
     }
@@ -116,7 +118,7 @@ public sealed class CustomVortexCrushModule : EventReceiverBehaviour, ADEMJMJBKO
             if (armour == null || falloff <= 0f || !(collapseDamage > 0f)) continue;
             Vector3 hit = centre == target.transform.position ? target.transform.position + target.transform.forward : centre;
             var facing = armour.DetermineQuadrant(target.transform, hit);
-            float damage = collapseDamage * falloff;
+            float damage = CustomModuleSubsystems.Scale(collapseDamage, this, CustomModuleSubsystems.VortexDamage) * falloff;
             // Preview armour absorption, then submit both damage amounts through the native hit path.
             var remainder = (float)ArmourDamage.Invoke(armour, new object[] { damage, facing, false });
             remainder = Mathf.Clamp(remainder, 0f, damage);
@@ -139,7 +141,7 @@ public sealed class CustomVortexCrushModule : EventReceiverBehaviour, ADEMJMJBKO
         foreach (var vortex in Active)
         {
             if (vortex == null || !vortex.CanAffect(target)) continue;
-            float strength = vortex.pullPerTick * vortex.Falloff(next);
+            float strength = CustomModuleSubsystems.Scale(vortex.pullPerTick, vortex, CustomModuleSubsystems.VortexPull) * vortex.Falloff(next);
             if (capital == null) strength *= Mathf.Max(0f, vortex.squadronPullMultiplier);
             if (strength > 0f) next = Vector3.MoveTowards(next, vortex.centre, strength);
         }
@@ -158,7 +160,11 @@ public sealed class CustomVortexCrushModule : EventReceiverBehaviour, ADEMJMJBKO
         target.transform.position = next;
     }
 
-    private float Falloff(Vector3 position) => Mathf.Clamp01(1f - Vector3.Distance(centre, position) / radius);
+    private float Falloff(Vector3 position)
+    {
+        float pullRadius = EffectiveRadius;
+        return pullRadius > 0f ? Mathf.Clamp01(1f - Vector3.Distance(centre, position) / pullRadius) : 0f;
+    }
 
     private bool CanAffect(ShipInfo target)
     {

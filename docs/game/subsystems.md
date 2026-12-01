@@ -37,6 +37,80 @@ So `Min` applies at 0 health and `Max` at full health. `SubSystemBase.get_Health
 fraction, so it can be above 1 while a boost is active. Its property is named `JFGBMFEOOCJ` in the obfuscated
 metadata, which is the name C# code compiled against the DLL has to use.
 
+## Commander fleet specialisations
+
+`FleetCommander.ApplyFleetGroupSpecialisation` looks up each ship's subsystem by
+`CommanderData.FleetSpecialisation`, then applies `FleetSpecialisationRank` through
+`SubSystemBase.IncreaseStrength`. Each point adds one to current and maximum subsystem health.
+`Health.get_HealthPC` still divides by the starting maximum. That gives a larger change in effectiveness
+on ships with lower starting subsystem health. Captain skills and crew veterancy use their own bonus paths.
+
+Vanilla clamps the fleet specialisation rank to 1–5. The commander ability-level patch raises the upper
+bound to 30 in the battle clamp and the corresponding skill tree. The installed GOG DLL and work-tree DLL
+were both checked for the 30-point clamp. This is the commander bonus limit. The engine's absolute
+limit for a ship's base subsystem health has not been established.
+
+### Cross-Training
+
+Cross-Training is a fleet-wide Captain ability with one target subsystem and a share of the officer's
+effective Fleet Strength. A CIC officer with 11 Fleet Strength and 50% Engineering Cross-Training adds
+`floor(11 × 0.5) = 5` Strength to Engineering on every ship in the fleet that has it. The original CIC
+bonus still applies. The strongest learned variant for each secondary subsystem wins. If the target
+matches the officer's primary specialisation, that variant adds no extra Strength.
+
+The skill IDs use `5020 + 100 × subsystem + slot` (slots 0–9). The share is stored in
+`CommanderSpecialisationBonusAmount`. The DLL applies and clears a separate strength effect on the
+native fleet-specialisation paths and uses the same rank cap as the primary boost. The target's
+effective health feeds the ordinary subsystem formulas, including any effects of posture.
+
+## Mercury Mk II subsystem balance
+
+The Mercury Mk II previously had 250 CIC health and 200 on each other subsystem. Its staged bundle
+(`work/BSG_Data/StreamingAssets/colonialmercurymk2`) now matches the Mercury Mk I's subsystem health.
+The comparison below uses the installed Jupiter bundles and the Mercury Mk I values, which agree in
+the vanilla reference, GOG install, and work tree.
+
+| Ship | CIC health | Other subsystem health, each | Engineering reduction at full health, before bonuses |
+|---|---:|---:|---:|
+| Jupiter Mk I | 25 | 20 | 25% |
+| Jupiter Mk II | 25 | 20 | 28% |
+| Mercury Mk I | 25 | 20 | 30% |
+| Mercury Mk II, staged | 25 | 20 | 80% |
+
+Only the Mk II's subsystem health was matched. Its Engineering damage-reduction range remains 0–80%.
+The staged change was verified by reading back the bundle and has not been battle-tested.
+
+### Effective health and formulas
+
+Use `h = max(0, (H − damage + Strength + other health boosts) / H)`, where `H` is the
+starting subsystem health. At full health and neutral posture, without other boosts, `+5 Strength`
+gives `h = 1.25` on a 20-health subsystem and `h = 1.20` on the 25-health CIC. The table gives the
+Mk II's health-dependent part of each calculation, before other modifiers, offline checks, or
+rounding in the consuming code. Percentages are percentages of the corresponding base stat except
+where the effect itself is a percentage, as with damage reduction.
+
+| Subsystem | Mk II health-dependent calculation | Full health, +0 → +5 Strength |
+|---|---|---|
+| Engineering | Damage reduction `80h%`. Hull repair `100h%`, subsystem repair `(20 + 80h)%`, squadron repair `175h%`. | Reduction 80% → 100%. Repair multipliers 100% → 125%, 100% → 120%, and 175% → 218.75%. |
+| CIC | Posture contribution `ceil(4h)`. Cylon processing uses `15h` per subsystem and `10h` base overclock with the corresponding module. | Posture contribution 4 → 5 before Leadership. At full health, +1 already gives 5. |
+| Navigation | Pitch and yaw `100h%`. Maximum movement distance `(10 + 90h)%`. | Pitch and yaw 100% → 125%. Distance 100% → 122.5%. |
+| Hangar | Raw launch delay `7 − 4h` seconds. Squadron evade stat `80h`. | Delay 3 → 2 seconds. Evade 80 → 100. |
+| Armoury | Marine armour `40h`. Marine and boarding strength `(10 + 90h)%`. Flak damage `(20 + 80h)%`. Munition resupply `(25 + 75h)%`. | Marine armour 40 → 50. Strength 100% → 122.5%. Flak 100% → 120%. Resupply 100% → 118.75%. |
+| Tech Bay | DRADIS range, firewall regeneration, and mini-jump range `(10 + 90h)%`. Stealth recharge `0.5 + 1.5h`. Stealth drain `0.5 + 7.5 × 5^(-h)`. The Mk II has mini-jump scaling enabled and hacking-strength scaling disabled. | Range and firewall 100% → 122.5%. If stealth is fitted, recharge 2 → 2.375 and drain 2 → about 1.50. |
+| Fire Control | Turret range `(20 + 80h)%`, turret accuracy `(20 + 90h)%`, and missile salvo scaling `(20 + 180h)%` before integer conversion. | A hypothetical +5 gives range 100% → 120%, accuracy 110% → 132.5%, and salvo scaling 200% → 245%. Stock officers have no Fire Control specialisation. |
+
+`Engineering.GetDamageReduction` computes the remaining damage and floors it at zero. At full health
+and neutral posture, each Strength point adds four percentage points of reduction on this Mk II.
+At +5, damage that uses this calculation reaches zero. Extra Strength preserves that reduction as
+Engineering takes damage and continues to improve its repair rates. Damage routed through other
+calculations can behave differently.
+
+`Posture.get_RangeLimit` adds Leadership to the health-derived CIC contribution. A Strength point
+changes the underlying health fraction, and another posture step appears when the rounded
+contribution increases. `CIC.get_PostureEffect` uses `CeilToInt` and returns zero while offline.
+The calculated posture limit governs the available settings. The ship gains the effects of a more
+extreme posture when the player selects it.
+
 ## Crew stats (`FEDNAJLFKEF`)
 
 Crew veterancy bonuses come from `ShipDataTable.GetCrewVeterancyBonus(ShipInfo ship, FEDNAJLFKEF stat,
@@ -150,21 +224,52 @@ The other copies of those methods are obfuscator decoys that call renamed getter
 
 ## Module subsystems
 
-`CustomModuleSubsystems` (`dll_modules/CustomModuleSubsystems.cs`, `deadlock_tools/module_subsystems.py`) lets
-several subsystems drive one of those modules. It sits on the GameObject that holds `ShipInfo`, with four parallel
-vectors: `modules` (0 Hull Resin, 1 Munition Factory, 2 custom armour repair, 3 drone resupply, 4 squadron
-replacement, 5 magazine capacity), `sources` (0 Fire Control … 6 Tech Bay), `rateMin`, `rateMax`. A module with at
-least one entry uses
+Use **Ships → Custom ship modules → Module subsystems** to add a link. Select the ability stat,
+its source subsystem, and the percentage at zero and full effective health. Add more rows to
+combine multiple subsystems for the same stat. Posture and commander Strength affect the result
+through the source subsystem's effective health.
 
-    factor % = sum of rateMin + (rateMax - rateMin) * source.HealthPC   over its entries (never below 0)
+`CustomModuleSubsystems` lives on the same GameObject as `ShipInfo`. The existing four serialized
+arrays store the ability stat code (`modules`), source subsystem (`sources`), and the two endpoints
+(`rateMin` and `rateMax`). Codes 0–5 retain their original meanings.
 
-* Hull Resin: hull per tick = `hullPerTick × factor / 100` instead of Engineering's range.
-* Munition Factory: work per tick = `factor / 100` instead of the Armoury's range.
-* Custom modules: their rate (or the magazine multiplier) is multiplied by `factor / 100`, after the crew weighting.
+```
+factor % = max(0, sum(rateMin + (rateMax - rateMin) * source.HealthPC))
+```
 
-A module without entries is unchanged. The merge script (`InjectModuleSubsystemHooks`) wraps every real-name call to
-`Engineering.GetHullRepairRate` inside `RegenerativeHullResinModule` and to `Armory.GetMunitionResupplyRate` inside
-`MunitionFactoryModule`; the custom modules call `CustomModuleSubsystems.Factor` themselves. Edit with
-`weapons --module-subsystem MODULE:SOURCE:MIN:MAX` / `--clear-module-subsystems` or the **Module subsystems** card on
-the Ships tab. Built and checked in IL (2026-11-25); not yet tested in game.
+Most linked stats multiply their normal value by the factor divided by 100. Hull Resin uses
+`hullPerTick × factor / 100` in place of the native Engineering factor. Munition Factory uses
+`factor / 100` in place of the native Armoury factor. With no link, a stat uses its normal value.
+Integer stats round to the nearest whole number. A linked Relay Orders jump takes at least one
+round and a linked Turnaround Repair Bay repair fraction stays within 0–1.
 
+| Codes | Ability stats |
+|---|---|
+| 0–5 | Hull Resin repair, Munition Factory output, custom armour repair, drone resupply, squadron replacement, magazine capacity |
+| 6–11 | Instant Plating amount, EMP Pulse radius and subsystem damage, Targeted EMP targeting range, blast radius and subsystem damage |
+| 12–17 | Vortex Crush targeting range, pull radius, pull per tick and collapse damage, hull and armour drone repair amounts |
+| 18–22 | Jamming range, Deploy Plating rate and range, Micro-FTL horizontal and vertical range |
+| 23–26 | Stealth recharge, Predictive Augury maximum uses, Relay Orders jump delay, Turnaround Repair Bay repair fraction |
+| 27–32 | Coordinated Reload cooldown reduction, Machine Learning Matrix evade per hit, RSpam range, Targeted Resupply range, Technical Support subsystem boost, Marine Reinforcement marines per Raptor |
+
+The custom ability scripts scale values at use. Native abilities are hooked at the corresponding
+read sites. A range indicator drawn by the game at creation can still show the value from that
+time, and a stockpile initialized from a scaled maximum (such as Augury uses) is not refilled by
+later posture changes. Save ship rebuilds the custom DLL along with the edited bundle.
+
+The CLI uses `weapons --module-subsystem STAT:SOURCE:MIN:MAX` and
+`--clear-module-subsystems`. Stat and source accept a code or a label. For example,
+`--module-subsystem "Jamming range:Tech Bay:50:100"` applies 50–100% of base jamming range.
+
+### Posture Discipline
+
+Posture Discipline is a fleet-wide Captain ability. Distinct learned variants add their
+configured reductions up to 100%. A negative posture adjustment is multiplied by
+`1 - min(1, total reduction)`, so a −8 penalty becomes −6 with one 25% skill and zero
+with four 25% skills. Positive adjustments and zero pass through at face value.
+The DLL reads the current fleet commander and applies the reduction on calls from
+`Posture` to `SubSystemBase.ApplyCommand`, including the subsystem cost of thruster boost.
+Other callers of `ApplyCommand` keep their native behavior. The effect uses skill IDs
+5720–5729 and the standard commander specialisation bonus table.
+
+The stored CIC `PostureEffectRange` is 0–4 on Jupiter Mk I, Jupiter Mk II, and Mercury Mk I. The Mercury Mk II previously stored 0–16. Its staged bundle now stores 0–4. This is the CIC contribution before commander Leadership.

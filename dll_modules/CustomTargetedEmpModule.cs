@@ -39,6 +39,11 @@ public sealed class CustomTargetedEmpModule : CustomEmpPulseModule, ADEMJMJBKOI
     public int QueuedPointCount => queuedLocations.Count;
     public int ChargesRemaining => Mathf.Max(0, Mathf.Clamp(chargesPerCooldown, 1, 16) - chargesUsedThisTurn);
 
+    protected override int RadiusStat => CustomModuleSubsystems.TargetedEmpRadius;
+    protected override int DamageStat => CustomModuleSubsystems.TargetedEmpDamage;
+
+    private float EffectiveTargetRange => CustomModuleSubsystems.Scale(targetRange, this, CustomModuleSubsystems.TargetedEmpRange);
+
     public bool BeginPointSelection(ShipInfo source, BattleManager battle)
     {
         if (source == null || battle == null || selectingPoint || ChargesRemaining <= 0 || salvoStarted)
@@ -47,7 +52,7 @@ public sealed class CustomTargetedEmpModule : CustomEmpPulseModule, ADEMJMJBKOI
         selectingBattle = battle;
         selectingPoint = true;
         source.ShowPCMVisualisers(true);
-        float targetRange = Mathf.Max(0f, this.targetRange);
+        float targetRange = Mathf.Max(0f, EffectiveTargetRange);
         if (!battle.StartSelectPCMLocation(source.transform, this, targetRange,
             targetRange, LJPOLGLDKBA.ColonialPCM))
         {
@@ -205,9 +210,10 @@ public sealed class CustomTargetedEmpModule : CustomEmpPulseModule, ADEMJMJBKOI
             return;
         }
 
+        float blastRadius = EffectiveRadius;
         Vector3 location = queuedLocations[salvoBurstIndex];
-        salvoAffected += ApplyPulseAt(source, battle, location, range,
-            battle.PCFKLFGBAHP, false, false, targetRange + range, processedSalvoMissiles);
+        salvoAffected += ApplyPulseAt(source, battle, location, blastRadius,
+            battle.PCFKLFGBAHP, false, false, Mathf.Max(EffectiveTargetRange, Vector3.Distance(source.transform.position, location)) + blastRadius, processedSalvoMissiles);
         salvoMissilesDestroyed += lastPulseMissilesDestroyed;
         salvoBurstIndex++;
 
@@ -221,8 +227,8 @@ public sealed class CustomTargetedEmpModule : CustomEmpPulseModule, ADEMJMJBKOI
                 while (salvoBurstIndex < queuedLocations.Count)
                 {
                     location = queuedLocations[salvoBurstIndex++];
-                    salvoAffected += ApplyPulseAt(source, battle, location, range,
-                        battle.PCFKLFGBAHP, false, false, targetRange + range, processedSalvoMissiles);
+                    salvoAffected += ApplyPulseAt(source, battle, location, blastRadius,
+                        battle.PCFKLFGBAHP, false, false, Mathf.Max(EffectiveTargetRange, Vector3.Distance(source.transform.position, location)) + blastRadius, processedSalvoMissiles);
                     salvoMissilesDestroyed += lastPulseMissilesDestroyed;
                     salvoFightersStunned += lastPulseFightersStunned;
                     salvoFightersJammed += lastPulseFightersJammed;

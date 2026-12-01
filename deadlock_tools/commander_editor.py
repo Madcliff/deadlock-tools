@@ -7,6 +7,10 @@ from deadlock_tools import shipdb as sd
 CUSTOM_ID_BASE = 1000
 CUSTOM_SLOT_COUNT = 10
 TYLIUM_TARGET = 30
+CROSS_TRAINING_BASE = 40
+CROSS_TRAINING_END = 47
+POSTURE_DISCIPLINE_TARGET = 47
+POSTURE_DISCIPLINE_EFFECT = "Posture Discipline"
 TYLIUM_EFFECT = "Tylium per turn"
 DISPLAY_TYPES = {"flat": 0, "percentage": 1}
 
@@ -19,6 +23,9 @@ def _decode_custom_id(ability_id):
     offset = int(ability_id) - CUSTOM_ID_BASE
     if TYLIUM_TARGET * 100 <= offset < TYLIUM_TARGET * 100 + CUSTOM_SLOT_COUNT:
         return {"target": TYLIUM_TARGET, "mode": "flat", "flagship": False, "slot": offset % 100}
+    target, suffix = divmod(offset, 100)
+    if CROSS_TRAINING_BASE <= target <= POSTURE_DISCIPLINE_TARGET and 20 <= suffix < 30:
+        return {"target": target, "mode": "percentage", "flagship": False, "slot": suffix - 20}
     if not 0 <= offset <= 2039:
         return None
     target, suffix = divmod(offset, 100)
@@ -68,7 +75,10 @@ def read(data, schema):
         abilities[ability_id] = {
             "id": ability_id,
             "name": item["name"] or skill_names.get(ability_id, "Ability %d" % ability_id),
-            "effect": ((TYLIUM_EFFECT if custom["target"] == TYLIUM_TARGET else skill_names.get(custom["target"], "Unknown") + " · " + custom["mode"])
+            "effect": ((TYLIUM_EFFECT if custom["target"] == TYLIUM_TARGET else
+                        POSTURE_DISCIPLINE_EFFECT if custom["target"] == POSTURE_DISCIPLINE_TARGET else
+                        "Cross-Training · " + subsystem_names.get(custom["target"] - CROSS_TRAINING_BASE, "Subsystem")
+                        if CROSS_TRAINING_BASE <= custom["target"] < CROSS_TRAINING_END else skill_names.get(custom["target"], "Unknown") + " · " + custom["mode"])
                        if custom else skill_names.get(ability_id, "Unknown (%d)" % ability_id)),
             "custom": custom is not None,
             "target": custom["target"] if custom else ability_id,
@@ -123,8 +133,14 @@ def edit(data, schema, assignments, ability_edits, new_abilities=None):
         if target == TYLIUM_TARGET:
             if mode != "flat" or flagship is not False or not 0 <= bonus <= 1_000_000 or not bonus.is_integer():
                 raise ValueError("Tylium per turn requires a whole number from 0 to 1000000 and applies to the officer's fleet")
+        elif CROSS_TRAINING_BASE <= target < CROSS_TRAINING_END:
+            if mode != "percentage" or flagship is not False or not 0 <= bonus <= 1:
+                raise ValueError("Cross-Training requires a fleet-wide Fleet Strength share from 0 to 1.")
+        elif target == POSTURE_DISCIPLINE_TARGET:
+            if mode != "percentage" or flagship is not False or not 0 <= bonus <= 1:
+                raise ValueError("Posture Discipline requires a fleet-wide penalty reduction from 0 to 1.")
         elif target not in skill_names or not 3 <= target <= 20:
-            raise ValueError("choose a supported ship stat or Tylium per turn")
+            raise ValueError("choose a supported ship stat, Tylium per turn, Cross-Training, or Posture Discipline")
         if mode not in DISPLAY_TYPES or not isinstance(flagship, bool):
             raise ValueError("new effect mode must be flat or percentage and flagship must be true or false")
         if not name or len(name) > 80:
@@ -181,6 +197,14 @@ def edit(data, schema, assignments, ability_edits, new_abilities=None):
             not 0 <= bonus <= 1_000_000 or not bonus.is_integer() or display_type != 0 or flagship is not False
         ):
             raise ValueError("Tylium per turn requires a whole number from 0 to 1000000 and applies to the officer's fleet")
+        if _decode_custom_id(ability_id) and CROSS_TRAINING_BASE <= base_values["target"] < CROSS_TRAINING_END and (
+            not 0 <= bonus <= 1 or display_type != 1 or flagship is not False
+        ):
+            raise ValueError("Cross-Training requires a fleet-wide Fleet Strength share from 0 to 1.")
+        if base_values["target"] == POSTURE_DISCIPLINE_TARGET and (
+            not 0 <= bonus <= 1 or display_type != 1 or flagship is not False
+        ):
+            raise ValueError("Posture Discipline requires a fleet-wide penalty reduction from 0 to 1.")
         if display_type not in (0, 1, 2):
             raise ValueError("display type must be Regular, Percentage, or Per tick")
         if not isinstance(flagship, bool):

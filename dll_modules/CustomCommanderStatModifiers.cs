@@ -9,9 +9,16 @@ public static class CustomCommanderStatModifiers
     private const int IdBase = 1000;
     private const int SlotsPerSetting = 10;
 
+    private const string OfficerIncomePrefix = "Officer income: ";
     private const int TyliumSkillBase = 4000;
     private static readonly MethodInfo GetColonialFleets = typeof(CampaignState).GetMethod("FGKEIHENBAP");
     private static readonly MethodInfo CreditTylium = typeof(CampaignState).GetMethod("LEFGKHDBICN");
+
+    public static bool IncludeQuorumIncome(TurnEcononyData.LDANOEBJPPF line)
+    {
+        return (int)line.FDINMFBDPPG != 0 ||
+            (line.DPOKPODIBMG != null && line.DPOKPODIBMG.StartsWith(OfficerIncomePrefix, System.StringComparison.Ordinal));
+    }
 
     public static void GrantTurnTylium(CampaignState campaign, DataTables tables, GameEvents events)
     {
@@ -35,7 +42,71 @@ public static class CustomCommanderStatModifiers
             }
             income = (int)System.Math.Min(income, int.MaxValue - (long)campaign.Tylium);
             if (income > 0)
-                CreditTylium.Invoke(campaign, new object[] { "Officer income: " + officer.Name, income, 0, events, 0, (FDINMFBDPPG)0 });
+                CreditTylium.Invoke(campaign, new object[] { OfficerIncomePrefix + officer.Name, income, 0, events, 0, (FDINMFBDPPG)0 });
+        }
+    }
+
+    private const int CrossTrainingBase = 5020;
+    private const ALIHNIHODGD CrossTrainingEffect = (ALIHNIHODGD)2;
+    private static readonly MethodInfo GetOfficer = typeof(FleetCommander).GetMethod("get_CommanderData");
+    private static readonly MethodInfo GetSubsystem = typeof(ShipInfo).GetMethod("GetSubSystem",
+        new[] { typeof(NCICOBNCMNO) });
+    private static readonly FieldInfo StrengthEffects = typeof(SubSystemBase).GetField("GABKIPIBIHJ",
+        BindingFlags.Instance | BindingFlags.NonPublic);
+
+    public static float MitigatePosturePenalty(float amount, ShipInfo ship)
+    {
+        if (amount >= 0f || ship == null) return amount;
+        var commander = ship.GetComponent<FleetCommander>();
+        if (commander == null) return amount;
+
+        const int postureDisciplineBase = 5720;
+        float reduction = 0f;
+        for (int slot = 0; slot < SlotsPerSetting; slot++)
+        {
+            var skill = (EAMANNMIMLO)(postureDisciplineBase + slot);
+            reduction += Mathf.Clamp01(commander.CalculateFleetFixedBonus(skill, 0f));
+        }
+        return amount * (1f - Mathf.Clamp01(reduction));
+    }
+
+    public static void ClearCrossTraining(FleetCommander commander)
+    {
+        var ship = commander.GetComponent<ShipInfo>();
+        if (ship == null) return;
+        foreach (var subsystem in ship.GetComponentsInChildren<SubSystemBase>(true))
+            if (StrengthEffects.GetValue(subsystem) != null)
+                subsystem.RemoveStrength(CrossTrainingEffect);
+    }
+
+    public static int CrossTrainingPoints(int primaryStrength, float share)
+    {
+        return Mathf.FloorToInt(primaryStrength * Mathf.Clamp01(share));
+    }
+
+    public static void ApplyCrossTraining(FleetCommander commander, int cap)
+    {
+        var officer = (CommanderData)GetOfficer.Invoke(commander, null);
+        if (officer == null || officer.Specialisations == null) return;
+        var ship = commander.GetComponent<ShipInfo>();
+        var tables = RefMan.GetBehaviour<DataTables>(false, false, false);
+        if (ship == null || tables == null || tables.CommanderSpecialisationBonusAmount == null) return;
+        int primaryStrength = Mathf.Clamp(officer.FleetSpecialisationRank, 1, cap);
+        int[] points = new int[7];
+        foreach (var bonus in tables.CommanderSpecialisationBonusAmount)
+        {
+            int offset = (int)bonus.Specialisation - CrossTrainingBase;
+            if (offset < 0 || offset >= 700 || offset % 100 >= SlotsPerSetting ||
+                !officer.Specialisations.Contains(bonus.Specialisation)) continue;
+            int target = offset / 100;
+            if (target == (int)officer.FleetSpecialisation) continue;
+            points[target] = Mathf.Max(points[target], CrossTrainingPoints(primaryStrength, bonus.BonusAmount));
+        }
+        for (int target = 0; target < points.Length; target++)
+        {
+            if (points[target] <= 0) continue;
+            var subsystem = (SubSystemBase)GetSubsystem.Invoke(ship, new object[] { (NCICOBNCMNO)target });
+            if (subsystem != null) subsystem.IncreaseStrength(CrossTrainingEffect, points[target]);
         }
     }
 

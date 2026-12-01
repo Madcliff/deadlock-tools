@@ -12,6 +12,7 @@ public sealed class CustomCampaignRefit : MonoBehaviour, IPointerClickHandler
     private static readonly bool RefitEnabled = ReadOption("campaign_refit on");
     private static readonly bool SelfTargetEnabled = !ReadOption("drone_self_targeting off");
     private static readonly bool MagazinePreviewEnabled = !ReadOption("magazine_loadout_display off");
+    private static readonly int Downtime = ReadDowntime();
     private const BindingFlags InstanceMembers = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     private static readonly MethodInfo AllowEditing = typeof(ShipInfoWidget).GetMethod("get_AllowEditing", InstanceMembers);
     private static readonly MethodInfo GetFleet = typeof(ShipInfoWidget).GetMethod("get_Fleet", InstanceMembers);
@@ -19,6 +20,7 @@ public sealed class CustomCampaignRefit : MonoBehaviour, IPointerClickHandler
     private static readonly MethodInfo SetShip = typeof(ShipInfoWidget).GetMethod("set_Ship", InstanceMembers);
     private static readonly MethodInfo GetCampaign = typeof(GameData).GetMethod("get_ActiveCampaign", InstanceMembers);
     private static readonly MethodInfo CopyShip = typeof(object).GetMethod("MemberwiseClone", InstanceMembers);
+    private static readonly FieldInfo QueuedShip = typeof(BuildShipQueueItem).GetField("DeadlockRefitShip", InstanceMembers);
     private ShipInfoWidget widget;
     private FleetShip pendingShip;
     private CampaignState pendingCampaign;
@@ -28,6 +30,66 @@ public sealed class CustomCampaignRefit : MonoBehaviour, IPointerClickHandler
         try { return File.Exists(OptionsPath) && Array.IndexOf(File.ReadAllLines(OptionsPath), line) >= 0; }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
+    }
+
+    private static int ReadDowntime()
+    {
+        const string key = "campaign_refit_turns ";
+        try
+        {
+            if (File.Exists(OptionsPath))
+                foreach (string line in File.ReadAllLines(OptionsPath))
+                {
+                    string option = line.Trim();
+                    int turns;
+                    if (option.StartsWith(key, StringComparison.Ordinal) &&
+                        int.TryParse(option.Substring(key.Length), out turns) && turns >= 0 && turns <= 99)
+                        return turns;
+                }
+        }
+        catch (IOException) {}
+        catch (UnauthorizedAccessException) {}
+        return 2;
+    }
+
+    private static CampaignState.CampaignFleetGroups ColonialGroups(CampaignState campaign)
+    {
+        if (campaign == null || campaign.FactionFleetGroups == null) return null;
+        foreach (var groups in campaign.FactionFleetGroups)
+            if (groups.Faction == HNJPANPFAEO.Colonial) return groups;
+        return null;
+    }
+
+    public static bool IsQueuedRefit(int shipId)
+    {
+        if (shipId < 0) return false;
+        var game = RefMan.GetBehaviour<GameData>(false, false, false);
+        var groups = ColonialGroups(game == null ? null : (CampaignState)GetCampaign.Invoke(game, null));
+        if (groups == null || groups.BuildShipQueue == null) return false;
+        foreach (var entry in groups.BuildShipQueue)
+            if (entry.ShipID == shipId && QueuedShip.GetValue(entry) != null) return true;
+        return false;
+    }
+
+    public static bool CompleteQueuedRefit(BuildShipQueueItem entry, FleetGroup destination)
+    {
+        var ship = (FleetShip)QueuedShip.GetValue(entry);
+        if (ship == null) return false;
+        ship.Name = entry.Name;
+        var ships = RefMan.GetBehaviour<ShipDataTable>(false, false, false);
+        destination.AAAHADENEAN(ship, ships);
+        return true;
+    }
+
+    private string QueueBlockReason(FleetShip ship, CampaignState campaign)
+    {
+        var fleet = (FleetGroup)GetFleet.Invoke(widget, null);
+        var groups = ColonialGroups(campaign);
+        if (fleet.FleetShips.Count <= 1 || ship.PreventTransferring || ship.AlwaysFlagship)
+            return "A timed refit needs a transferable ship and at least one other ship in the fleet.";
+        if (groups == null || groups.BuildShipQueue == null || groups.BuildShipQueue.Count >= 3)
+            return "All shipyard construction slots are occupied.";
+        return null;
     }
 
     public static bool DroneSelfTargeting()
@@ -97,10 +159,18 @@ public sealed class CustomCampaignRefit : MonoBehaviour, IPointerClickHandler
             dialog.ShowConfirmationDialog("Refit to " + variant, "This upgrade would exceed the fleet's point limit.");
             return;
         }
+        string blocked = Downtime > 0 ? QueueBlockReason(ship, campaign) : null;
+        if (blocked != null)
+        {
+            dialog.ShowConfirmationDialog("Refit to " + variant, blocked);
+            return;
+        }
+        string schedule = Downtime == 0 ? " The upgrade is immediate." :
+            " The ship will be unavailable for " + Downtime + " campaign turn(s) and return through the shipyard.";
         pendingShip = ship;
         pendingCampaign = campaign;
         dialog.ShowConfirmationDialog("Refit to " + variant,
-            "Upgrade " + ship.Name + " in place for " + cost + " Tylium?", ConfirmRefit, true, "Refit", "Cancel");
+            "Upgrade " + ship.Name + " for " + cost + " Tylium?" + schedule, ConfirmRefit, true, "Refit", "Cancel");
     }
 
     private bool FitsFleet(FleetShip ship, ShipDataTableObject target, ShipDataTable ships)
@@ -156,7 +226,7 @@ public sealed class CustomCampaignRefit : MonoBehaviour, IPointerClickHandler
         var squadrons = RefMan.GetBehaviour<SquadronDataTable>(false, false, false);
         var drm = RefMan.GetBehaviour<DRMManager>(false, false, false);
         if (campaign.Tylium < cost || events == null || missiles == null || squadrons == null ||
-            drm == null || !FitsFleet(ship, target, ships)) return;
+            drm == null || !FitsFleet(ship, target, ships) || (Downtime > 0 && QueueBlockReason(ship, campaign) != null)) return;
 
         // Native validation can resize or rewrite assignments. Prepare them before committing to the live ship.
         var upgraded = (FleetShip)CopyShip.Invoke(ship, null);
@@ -181,6 +251,35 @@ public sealed class CustomCampaignRefit : MonoBehaviour, IPointerClickHandler
         }
 
         var squadronHealth = RefitSquadronHealth(ship, upgraded, ships, squadrons);
+        if (Downtime > 0)
+        {
+            upgraded.SquadronHullHealths = squadronHealth;
+            upgraded.MunitionStockCounts = remaining;
+            upgraded.StockData = ship.StockData ?? upgraded.StockData;
+            upgraded.PlayerAssignedFlagship = false;
+            var entry = new BuildShipQueueItem
+            {
+                ShipType = upgraded.ShipType,
+                ShipID = upgraded.ShipId,
+                Name = upgraded.Name,
+                BeingBuilt = true,
+                TurnsLeft = Downtime
+            };
+            QueuedShip.SetValue(entry, upgraded);
+            var fleet = (FleetGroup)GetFleet.Invoke(widget, null);
+            ColonialGroups(campaign).BuildShipQueue.Add(entry);
+            fleet.FleetShips.Remove(ship);
+            if (cost > 0) campaign.OANDBLPPDLB(-cost, events);
+            events.Publish(HMFMLKKCBDN.ShipStartedBuilding, entry);
+            fleet.LNHDMLKAJEL(ships);
+            events.BBBPGNONBLC((HMFMLKKCBDN)0x94, new DPJEMMILFGO
+            {
+                FGEBNOMICKK = ship,
+                MMPOLHOAFML = fleet
+            });
+            return;
+        }
+
         ship.ShipType = upgraded.ShipType;
         ship.ActiveMunitions = upgraded.ActiveMunitions;
         ship.ActiveSquadrons = upgraded.ActiveSquadrons;
