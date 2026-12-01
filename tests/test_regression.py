@@ -212,13 +212,21 @@ class Regression(unittest.TestCase):
             self.assertIn(obj.pid, [entry["component"]["m_PathID"] for entry in go["m_Component"]])
             return go["m_Name"]
 
+        ability_menus = {}
         for ability, (module, action, _) in SUPPORT_ABILITIES.items():
             self.assertEqual([owner(obj) for obj in components[module]], ["ColonialMercury"])
-            expected_menu = {
-                "turnaround_repair_bay": ["Fighters"],
-                "targeted_resupply": ["RestockMunitions", "RestockMunitions"],
-            }.get(ability, ["Abilities"])
-            self.assertEqual([owner(obj) for obj in components[action]], expected_menu)
+            menus = [owner(obj) for obj in components[action]]
+            if ability == "turnaround_repair_bay":
+                self.assertEqual(menus, ["Repair Bays"])      # grouped under Fighters → Repair Bay since 0.6.3
+            elif ability == "targeted_resupply":
+                self.assertEqual(menus, ["RestockMunitions", "RestockMunitions"])
+            else:
+                # more abilities than the Abilities submenu's 7 slots: the later ones overflow into "Abilities 2"
+                self.assertEqual(len(menus), 1)
+                self.assertIn(menus[0], ("Abilities", "Abilities 2"))
+                ability_menus[menus[0]] = ability_menus.get(menus[0], 0) + 1
+        for menu, count in ability_menus.items():
+            self.assertLessEqual(count + (menu == "Abilities"), 7, menu)   # Mini-jump also sits in Abilities
         self.assertEqual([owner(obj) for obj in components["MiniJumpAction"]], ["Abilities"])
         abilities = [obj for obj in prefab.objs
                      if obj.classid == 1 and prefab.read(obj)[0]["m_Name"] == "Abilities"]
