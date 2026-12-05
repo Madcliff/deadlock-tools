@@ -151,3 +151,14 @@ Enable Campaign Mk II refit on the DLL page, then right-click the **ship name** 
 **Ship prefab stats** exposes base Marine strength, Allow boarding, Can repair, DRADIS range,
 maximum turn rate and munition cooldown when those fields are present on the selected ship.
 Advanced prefab fields and subsystem panels expose the other supported serialized settings.
+
+## Mods
+
+| Control | Endpoint and CLI |
+|---|---|
+| Export package | `/api/mods/export` → `mod export` |
+| Preview changes | `/api/mods/preview` → `mod preview`. Stage requires a fresh preview if the archive or any affected source or work file changes. |
+| Stage package | `/api/mods/import` → `mod import` |
+
+Use a clean **Baseline BSG_Data** folder when exporting from an already-modified
+installation for recipients starting from a clean game. The preview merges compatible scalar ship stats from a shared baseline in either import order and names conflicting fields. Import backs up replaced staged files and leaves the installed game alone.

@@ -1040,20 +1040,30 @@ class Project:
     def _promote(self, outputs, label):
         """copy [(staged bytes, target path)] into the work tree atomically, backing up what they replace;
         on any failure every target is restored. Returns the backup folder (or None)."""
-        import datetime, shutil
-        backup_root = os.path.join(self.backups, label + "-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        import datetime, shutil, tempfile
+        backup_root = None
         backups, promoted = {}, []
         try:
             for _data, target in outputs:
                 if os.path.isfile(target):
+                    if backup_root is None:
+                        os.makedirs(self.backups, exist_ok=True)
+                        timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+                        backup_root = tempfile.mkdtemp(prefix=f"{label}-{timestamp}-", dir=self.backups)
                     backup = self.backup_target(backup_root, target)
                     os.makedirs(os.path.dirname(backup), exist_ok=True); shutil.copy2(target, backup); backups[target] = backup
             for data, target in outputs:
                 os.makedirs(os.path.dirname(target), exist_ok=True)
-                temporary = target + "." + label + "-tmp"
-                with open(temporary, "wb") as stream:
-                    stream.write(data)
-                os.replace(temporary, target); promoted.append(target)
+                stream = tempfile.NamedTemporaryFile(dir=os.path.dirname(target), delete=False)
+                temporary = stream.name
+                try:
+                    with stream:
+                        stream.write(data)
+                    os.replace(temporary, target)
+                    promoted.append(target)
+                finally:
+                    if os.path.exists(temporary):
+                        os.unlink(temporary)
         except BaseException:
             for target in reversed(promoted):
                 if target in backups: shutil.copy2(backups[target], target)
@@ -2310,6 +2320,15 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
             if self.path == "/api/config": configure(body); return self.send(config_info())
             P = self.need()
+            if self.path in ("/api/mods/export", "/api/mods/preview", "/api/mods/import"):
+                from deadlock_tools import modpack
+                if self.path == "/api/mods/export":
+                    return self.send(modpack.export(P, body["archive"], body["name"], body["version"], body.get("baseline")))
+                apply = self.path == "/api/mods/import"
+                fingerprint = body.get("fingerprint")
+                if apply and (not isinstance(fingerprint, str) or not modpack.HASH.fullmatch(fingerprint)):
+                    raise ValueError("Preview the package before staging it.")
+                return self.send(modpack.inspect(P, body["archive"], apply, fingerprint if apply else None))
             if self.path == "/api/apply": return self.send({"log": P.apply(body["edits"], body.get("fresh", False))})
             if self.path == "/api/ships/clone": return self.send(P.clone_ship(body))
             if self.path == "/api/commanders/save": return self.send(P.save_commanders(body))
@@ -2512,7 +2531,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
 @media(max-width:770px){.localisation-editor{grid-template-columns:1fr}.localisation-results{max-height:28vh}}
 </style></head><body>
 <header><h1>Deadlock Ship Editor</h1>
-<nav><button data-t="ships" class="on">Ships</button><button data-t="dll">DLL</button><button data-t="commanders">Commanders</button><button data-t="squadrons">Squadrons</button><button data-t="tools">Database</button><button data-t="localisation">Localisation</button><button data-t="armaments">Armaments</button><button data-t="settings">Settings</button></nav>
+<nav><button data-t="ships" class="on">Ships</button><button data-t="dll">DLL</button><button data-t="commanders">Commanders</button><button data-t="squadrons">Squadrons</button><button data-t="tools">Database</button><button data-t="localisation">Localisation</button><button data-t="armaments">Armaments</button><button data-t="mods">Mods</button><button data-t="settings">Settings</button></nav>
 <span class="sp"></span><span id="pend" class="hint"></span>
 <label class="hint"><input type="checkbox" id="fresh"> start from the originals</label>
 <button class="sec" id="discard" disabled title="Throw away unsaved ship and bundle edits">Discard changes</button><button class="pri" id="apply" disabled title="Write the level record, bundle and weapon layout edits for this ship to the work tree">Save ship</button></header>
@@ -2523,6 +2542,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
 <section id="tab-tools" hidden style="padding:16px 20px;max-width:1100px"></section>
 <section id="tab-armaments" hidden style="padding:16px 20px;max-width:1250px"></section>
 <section id="tab-localisation" hidden style="padding:16px 20px;max-width:1250px"></section>
+<section id="tab-mods" hidden style="padding:16px 20px;max-width:980px"></section>
 <section id="tab-settings" hidden style="padding:16px 20px;max-width:980px"></section>
 <script>
 const $=s=>document.querySelector(s);
@@ -2834,7 +2854,7 @@ async function saveShip(){
  }finally{savingShip=false;updPend()}
 }
 $('#apply').onclick=saveShip;
-document.querySelectorAll('header nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('header nav button').forEach(x=>x.classList.toggle('on',x===b));for(const id of ['#pend','#apply','#discard'])$(id).hidden=b.dataset.t!=='ships';for(const t of ['ships','dll','commanders','squadrons','tools','localisation','armaments','settings'])$('#tab-'+t).hidden=t!==b.dataset.t;if(b.dataset.t==='dll')loadDll();if(b.dataset.t==='commanders')loadCommanders();if(b.dataset.t==='squadrons')loadSquadrons();if(b.dataset.t==='tools')loadTools();if(b.dataset.t==='localisation')loadLocalisation();if(b.dataset.t==='armaments')loadArmaments();if(b.dataset.t==='settings')loadSettings()});
+document.querySelectorAll('header nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('header nav button').forEach(x=>x.classList.toggle('on',x===b));for(const id of ['#pend','#apply','#discard'])$(id).hidden=b.dataset.t!=='ships';for(const t of ['ships','dll','commanders','squadrons','tools','localisation','armaments','mods','settings'])$('#tab-'+t).hidden=t!==b.dataset.t;if(b.dataset.t==='dll')loadDll();if(b.dataset.t==='commanders')loadCommanders();if(b.dataset.t==='squadrons')loadSquadrons();if(b.dataset.t==='tools')loadTools();if(b.dataset.t==='localisation')loadLocalisation();if(b.dataset.t==='armaments')loadArmaments();if(b.dataset.t==='mods')loadMods();if(b.dataset.t==='settings')loadSettings()});
 let bundleForm;
 let activeBundle;
 const openedBundles=new Map();
@@ -4091,6 +4111,73 @@ async function bundlePatchOptions(options){
    patches[patch.field]=number;
  }
  return patches;
+}
+function loadMods(){
+ const box=$('#tab-mods');
+ if(!state.info.ready){box.replaceChildren(el('p',{class:'hint'},'Set the game and work paths in Settings first.'));return}
+ const output=el('input',{placeholder:'/path/to/MyMod.deadlockmod'});
+ const name=el('input',{placeholder:'Mercury Mk II'});
+ const version=el('input',{value:'1.0'});
+ const baseline=el('input',{placeholder:'Configured game data'});
+ const source=el('input',{placeholder:'/path/to/MyMod.deadlockmod'});
+ const exportStatus=el('p',{class:'hint',role:'status'});
+ const importStatus=el('p',{class:'hint',role:'status'});
+ const previewList=el('ul',{});
+ const field=(label,input)=>el('label',{class:'f'},label,input);
+ const browse=(input,files,title)=>el('button',{class:'sec',onclick:async()=>{
+  const path=await pickPath({files,start:input.value||state.info.home,title});
+  if(path){input.value=path;input.dispatchEvent(new Event('input'))}
+ }},'Browse…');
+ let reviewed=null;
+ const action=(text,operation,status)=>el('button',{class:'sec',onclick:async event=>{
+  const button=event.currentTarget;
+  button.disabled=true;
+  status.className='hint';
+  try{await operation()}catch(error){status.className='msg-bad';status.textContent=error.message}
+  finally{button.disabled=false;stage.disabled=!reviewed||Boolean(reviewed.result.conflicts)}
+ }},text);
+ const stage=action('Stage package',async()=>{
+  if(savingShip)throw new Error('Wait for the ship save to finish before staging a package.');
+  if(!$('#apply').disabled)throw new Error('Save or discard pending ship edits before staging a package.');
+  const selection=reviewed;
+  reviewed=null;
+  preview.disabled=true;
+  try{
+   const result=await api('/api/mods/import',{archive:selection.path,fingerprint:selection.result.fingerprint});
+   importStatus.textContent='Staged '+result.staged+' file(s).'+(result.backup?' Backup: '+result.backup:'');
+   if(result.staged){
+    state.info=await api('/api/config');
+    await loadShips();
+    if(state.cur)await openShip(state.cur);
+   }
+  }finally{preview.disabled=false}
+ },importStatus);
+ const preview=action('Preview changes',async()=>{
+  reviewed=null;
+  stage.disabled=true;
+  previewList.replaceChildren();
+  const path=source.value.trim();
+  const result=await api('/api/mods/preview',{archive:path});
+  if(source.value.trim()!==path)return;
+  reviewed={path,result};
+  importStatus.textContent=result.name+' '+result.version+' · '+result.conflicts+' conflict(s)';
+  previewList.replaceChildren(...result.files.map(file=>el('li',{},file.path+' — '+file.status+(file.detail?' · '+file.detail:''))));
+ },importStatus);
+ source.oninput=()=>{reviewed=null;stage.disabled=true;previewList.replaceChildren();importStatus.textContent=''};
+ stage.disabled=true;
+ box.replaceChildren(
+  el('div',{class:'card'},el('h3',{},'Export staged mod'),
+   el('p',{class:'hint'},'Exports the entire work overlay. Choose clean baseline game data for sharing if your configured installation is already modded.'),
+   el('div',{class:'grid'},field('Mod name',name),field('Version',version),field('Output package path',output),
+    field('Baseline BSG_Data',el('div',{class:'row'},baseline,browse(baseline,false,'Choose baseline BSG_Data')))),
+   action('Export package',async()=>{
+    const result=await api('/api/mods/export',{archive:output.value.trim(),name:name.value,version:version.value,baseline:baseline.value.trim()});
+    exportStatus.textContent='Exported '+result.files+' file(s) to '+result.archive;
+   },exportStatus),exportStatus),
+  el('div',{class:'card'},el('h3',{},'Import mod'),
+   el('p',{class:'hint'},'Preview can merge compatible ship stat edits from the same baseline. Conflicts block staging. Game files are installed separately.'),
+   field('Package',el('div',{class:'row'},source,browse(source,true,'Choose a .deadlockmod package'))),
+   el('div',{class:'row'},preview,stage),importStatus,previewList));
 }
 async function loadDll(){const box=$('#tab-dll');if(!state.info.ready){box.replaceChildren(el('div',{class:'card'},el('p',{},'Set the paths in the Settings tab first.')));return}const fld=(id,l,h)=>el('label',{class:'f'},l,el('input',{type:'number',id,step:'any'}),el('span',{class:'orig'},h));
  if(!box.dataset.ok){box.dataset.ok=1;box.replaceChildren(el('div',{class:'card'},el('h3',{},'Current DLL'),el('p',{class:'hint'},'Built-in patch status is reported for the selected DLL. Use the controls below for settings you can change.'),el('pre',{id:'dchk'},'checking...')),

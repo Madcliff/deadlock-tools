@@ -234,3 +234,26 @@ Run `python -m deadlock_tools gui --commander-posture-discipline spec.json` to a
 `branch` uses the subsystem IDs above. `reduction` accepts 0–1 and defaults to 0.25.
 `unlockRank` defaults to 1. Repeat with different names to add stackable variants. The same
 effect is available under **Commanders → Create a commander ability → Effect**.
+
+## Mod packages
+
+```sh
+python -m deadlock_tools mod export MyMod.deadlockmod --name "My Mod" --version 1.0
+python -m deadlock_tools mod preview MyMod.deadlockmod
+python -m deadlock_tools mod import MyMod.deadlockmod
+```
+
+Export packages the work tree's `BSG_Data` overlay with a versioned manifest and
+SHA-256 checksums. Use `--baseline /path/to/clean/BSG_Data` when sharing from an
+installation that already includes the mod. Otherwise, the configured source paths
+provide the baseline. Export requires a new archive filename.
+
+Preview marks each file for staging, merging, already present, or in conflict.
+If either level version differs from the exact configured baseline only in editable
+scalar ship stats, import can carry those edits into the other version in either order.
+Distinct fields merge, identical values are accepted, and conflicts identify the
+ship and field. Two unrelated structural changes, incompatible baselines, and
+overlapping DLL replacements still require a compatible whole file. Import rechecks the preview
+conditions and stages with backups. Pass `--fingerprint` to CLI import with the
+value returned by preview to require the same archive and affected files. Packages are limited to 1024 files and 512 MiB
+of game data.

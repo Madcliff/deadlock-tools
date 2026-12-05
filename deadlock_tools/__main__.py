@@ -7,6 +7,7 @@ tools:
   shipdb    read and edit the ship / munition / research / commander tables in the level files
   dll       patch Assembly-CSharp.dll (max rank, command nodes, munition load, repair shortcuts)
   ui        adjust game UI assets for ships with expanded slot lists
+  mod       export, preview, and stage mod packages
   gui       the graphical editor in your web browser (all of the above as forms)
 
 Results continue in the configured work folder's BSG_Data tree; edits stack until you pass --fresh.
@@ -21,6 +22,7 @@ TOOLS = {
     "shipdb": ("deadlock_tools.shipdb", "main"),
     "dll": ("deadlock_tools.dll", "main"),
     "ui": ("deadlock_tools.ui", "main"),
+    "mod": ("deadlock_tools.modpack", "main"),
     "gui": ("deadlock_tools.editor", "main"),
 }
 
