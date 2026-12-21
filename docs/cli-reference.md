@@ -68,6 +68,8 @@ Run `python -m deadlock_tools weapons BUNDLE [OPTIONS]`. Use a file path or a na
 | Change every turret of one weapon type to another | `--swap-weapon [WHERE:]OLD=NEW` (repeatable; WHERE = quadrant, mount-name prefix or all; OLD may be `*`), e.g. `--swap-weapon fore:4=121` |
 | Duplicate or resize mounts | `--copies`, `--clone SELECTOR=N`, `--scale SELECTOR=S`, `--clone-scale` |
 | Respace cloned mounts | `--respace SELECTOR=GAP` (move existing clones so every turret is at least GAP game units apart; originals stay put) |
+| Lay bow guns out in the mouth trench (Mercury-type bow) | `--trench-layout SELECTOR` (quadrant, `all` or mount-name prefix), `--trench-gap GAP` (game units, default 4), `--trench-upper-rows N` (default 1), `--trench-floor-rows N` (default: as many as needed). Runs after the other weapon options; every turret gets MeshScale 1.0 and clones that do not fit are removed. See [docs/game/ship-scale.md](game/ship-scale.md#bow-guns-in-the-mouth-trench-mercury-mk2) |
+| Put mounts back to a donor bundle | `--reset-mounts DONOR_BUNDLE` (path or name), `--reset-mounts-selector SELECTOR` (default `all`), `--reset-mounts-parts position,rotation,angles,scale,weapon,quadrant` (default all), `--reset-mounts-keep-extra` (keep mounts the donor lacks, such as `_x2` clones). Runs before `--trench-layout` |
 | Scale the whole ship | `--ship-scale S` (absolute, 1 = stock; turrets keep their size). See [docs/game/ship-scale.md](game/ship-scale.md) |
 | Control turret placement | `--layout offset\|mid\|free`, `--offset`, `--gap`, `--min-gap`, `--no-mirror`, `--no-hull-follow` |
 | Add carrier and munition controls | `--fighter-slots`, `--utility-slots`, `--munition-slots`, `--bay-offset`, `--icon-offset`, `--slot-parts`, `--split-squadrons`, `--squadron-groups` (submenu sizes in slot order, any number of groups; they must add up to FighterSlots + UtilityFighterSlots and never change those counts) |
@@ -98,6 +100,8 @@ python -m deadlock_tools weapons colonialmercury --inspect
 python -m deadlock_tools weapons colonialmercury --clone fore=1 --clone-scale 0.7 --mini-jump
 python -m deadlock_tools weapons colonialmercury --hull-regen 0.2 --custom-armour-repair
 python -m deadlock_tools weapons colonialmercury --custom-targeted-emp --ability-submenu
+python -m deadlock_tools weapons colonialmercury --clone fore=2 --layout free --trench-layout fore
+python -m deadlock_tools weapons colonialmercurymk2 --reset-mounts colonialmercury --reset-mounts-parts position --reset-mounts-keep-extra
 python -m deadlock_tools weapons colonialmercurymk2 --subsystem-modifier squadron_repair:hangar:0:0.5 --subsystem-modifier 201::1:2
 ```
 

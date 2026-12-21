@@ -43,6 +43,7 @@ Use **Group existing bays under Fighters → Repair Bay** and save to move the e
 | Custom module status | **Installed** modules have settings under **Abilities → Installed abilities**. Select **Available to add** modules in **Custom ship modules** to queue them for the next save. | staged for Save ship |
 | Vortex Crush | Add under **Custom ship modules → Custom vortex crush**. Under **Abilities → Installed abilities → Vortex Crush**, edit targeting, pull, collapse damage, **Hull damage from armour overflow (%)**, cooldown and **Friendly fire**. | staged for Save ship |
 | Drone Resupply | Under **Installed Abilities → Custom drone resupply**, set the Deploy Plating, Hull Repair Drone, and Armour Repair Drone rates together. Use the two repair-drone switches to enable each bank. | staged for Save ship |
+| Trench layout and mount reset | **Trench layout** (selector), gap, upper rows, floor rows; **Reset mounts** (donor bundle), selector, parts, keep extra. Both run at Save ship after the Weapons card and the Weapon layout view edits: reset first, then the trench layout | staged for Save ship → `weapons --reset-mounts … --trench-layout …` (`trench.reset_mounts`, `trench.trench_layout`) |
 | Flak field | top and side diagram of the zone(s) against the hull (largest hull mesh's bounds, ship scale applied) with drag handles for distance, length and radius; one input per FlakField field with help text; per-turn damage readout at full and 0 Armory health; zone size; Armory FlakDamageRange; stock ships table | `/api/bundle/stats` (read, `flak`); staged for Save ship → `weapons --flak FIELD=VALUE …` |
 | Module subsystems | one row per link: ability stat, driving subsystem, % at 0 and at full health; per-stat total and stock behavior; **Add subsystem**, **Remove** | `/api/bundle/stats` (read); staged for Save ship → `weapons --module-subsystem … / --clear-module-subsystems` |
 | Crew bonuses from subsystem health | one row per modifier: crew stat, source subsystem, bonus at 0 and at full health, effect note; **Add modifier**, **Remove** | `/api/bundle/stats` (read, with the stat catalog); staged for Save ship → `weapons --subsystem-modifier … / --clear-subsystem-modifiers` |
@@ -134,9 +135,8 @@ None. When you add a CLI option, add its control to the tab that owns its subjec
 
 ## Library code not yet reachable from the CLI or the GUI
 
-- `subsystem_modifiers.py` (subsystem crew modifiers in a bundle; the DLL side `CustomSubsystemModifiers` is already
-  merged by the custom-module build) and `trench.py` (bow guns in the mouth trench, made for the Mercury MK2). Both have
-  tests. When they get CLI options, add their controls to the Ships tab bundle cards and the weapon layout view.
+None. `trench.check` and `trench.draw_comparison` are helpers: `--trench-layout` runs the check on every layout, and the
+comparison picture needs Pillow, which is not a dependency.
 
 
 ### DLL mechanics

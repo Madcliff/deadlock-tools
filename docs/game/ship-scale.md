@@ -2,7 +2,8 @@
 
 Findings from the original `Assembly-CSharp.dll` (IL read with `ikdasm`) and the Mercury MK2 bundle. Tooling:
 `weapons --ship-scale S`, `--scale SELECTOR=S`, `--respace SELECTOR=GAP` (all in the GUI's bundle form too) and
-`deadlock_tools.trench.trench_layout` (bow guns in rows along the mouth trench; Python API, not in the GUI yet).
+`--trench-layout SELECTOR` (bow guns in rows along the mouth trench) and `--reset-mounts DONOR`, all in the GUI's bundle
+form too (Ships tab → **Trench layout and mount reset**).
 
 ## How a ship bundle is put together
 
@@ -48,7 +49,8 @@ was then replaced by the trench rows below (the picture there shows both).
 
 ## Bow guns in the mouth trench (Mercury MK2)
 
-`deadlock_tools.trench.trench_layout(src, dst, selector="fore", gap=4.0, upper_rows=1, floor_rows=None)` lays the bow
+`weapons --trench-layout fore [--trench-gap 4 --trench-upper-rows 1 --trench-floor-rows N]` (Python:
+`deadlock_tools.trench.trench_layout(src, dst, selector="fore", gap=4.0, upper_rows=1, floor_rows=None)`) lays the bow
 guns out in rows along the mouth of the Mercury's alligator-head bow. The geometry, read from the MK2 hull mesh
 (`build_hull_query`, local units; ×1.25 for game units):
 
@@ -89,15 +91,15 @@ removed. Upper row z 80.58: 8 guns at x ±1.6 … ±12.0. Floor row z 78.59: 8 a
 down the side grooves (z 75.4 to 56.2, x ±13.3 to ±17.0). Closest pair 4.00 game units, nearest other turret group
 33.4, largest pivot-to-surface distance 0.17, all `MeshScale` 1.0.
 
-To undo a layout, `deadlock_tools.trench.reset_mounts(src, donor, dst, selector="all")` puts the mounts back to the
+To undo a layout, `weapons --reset-mounts DONOR` (Python: `deadlock_tools.trench.reset_mounts(src, donor, dst, selector="all")`) puts the mounts back to the
 donor's values (match by GameObject name: local position, rotation, `InitialAngles`, `MeshScale`, `WeaponType`,
 `Quadrant`) and removes mounts the donor lacks, such as the `_xN` clones. Mount Transform scales are left alone, so on a
 `--ship-scale` hull the turrets stay stock size and sit in proportion. On 2026-11-25 the MK2 was reset to the vanilla
 Mercury this way: 48 mounts (10 fore railguns), the 20 bow clones removed (backup
 `work-backups/mk2-reset-mounts-20261125-025213`).
 
-`parts=("position",)` (any of `RESET_PARTS`: position, rotation, angles, scale, weapon, quadrant) and
-`remove_extra=False` limit the reset; on 2026-11-26 that put two nudged MK2 turrets back in place while keeping the
+`parts=("position",)` (any of `RESET_PARTS`: position, rotation, angles, scale, weapon, quadrant; CLI
+`--reset-mounts-parts position`) and `remove_extra=False` (`--reset-mounts-keep-extra`) limit the reset; on 2026-11-26 that put two nudged MK2 turrets back in place while keeping the
 new weapon type 121 ("colonial super heavy railgun", 12 damage) on its bow and stern guns.
 
 On 2026-11-26 the MK2 was also returned to the Mercury's own scale (root scale 1.0, collision radius 90, stock-size
@@ -105,6 +107,10 @@ turrets), so the ×1.25 figures above describe the earlier version.
 
 `upper_rows=2` gives a more compact mouth: 15 under the jaw (8 at z 80.58, 7 at z 83.78), 9 across the floor
 including one on the centre line, and 3 pairs down the grooves to z 69.0.
+
+The vanilla Mercury has the same bow at scale 1.0: `--clone fore=2 --layout free --trench-layout fore` fits all 30 bow
+guns (6 under the jaw at z 81.6, 6 across the floor at z 78.6, then 9 mirrored pairs down the grooves to z 42.6),
+closest pair 4.00, nearest other turret 15.4, largest pivot-to-surface distance 0.17.
 
 ![Mercury MK2 bow before and after](img/mk2-bow-layout.png)
 
