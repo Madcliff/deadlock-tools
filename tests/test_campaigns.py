@@ -74,6 +74,14 @@ class Campaigns(unittest.TestCase):
         self.assertEqual((sorted(changed), kind), (["level3", "level97"], self.kind))
         self.assertEqual(self.own(Edited(self.after, changed)), [spec])
 
+    def test_no_cylon_fleets_when_their_rule_is_off(self):
+        spec = copy.deepcopy(self.own(self.after)[0])
+        entry = lambda files: next(e for e in campaigns._menus(self.S, files)[0].campaigns if e["CampaignType"] == self.kind)
+        self.assertTrue(entry(self.after)["CampaignStartingResources"][0]["CylonFleets"])
+        spec["rules"]["cylonFleets"] = False
+        changed, _kind, _log = campaigns.save(self.S, self.after, spec)
+        self.assertEqual(entry(Edited(self.after, changed))["CampaignStartingResources"][0]["CylonFleets"], [])
+
     def test_delete_restores_the_game(self):
         changed, _log = campaigns.delete(self.S, self.after, self.kind)
         for name in ("level3", "level97", "level5", "level85"):

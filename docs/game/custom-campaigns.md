@@ -26,6 +26,7 @@ An entry sets the title and description text IDs, the DLC required (-1 for none)
 - **`HasTutorial`** = 1 shows the "Disable Tutorial" checkbox when a campaign starts. With it ticked, the tutorial checks count their missions as completed.
 - **A starting fleet without an officer** needs a commander with an empty name. The game then shows the fleet without one.
 - **Ship positions** (`FleetShip.ShipPosition`) are places in the deployment area: x and z from -300 to 300, y from 0 to 100. The game clamps positions outside it, so ships placed too far out end up inside each other, turn red, and PROCEED stays hidden. Hulls are up to 90 in radius (`CollisionExclusionZoneRadius`), so 180 between ships fits every type. The Daidalos stands at z -240.
+- **The stock Cylon starting fleet** begins at Marathon (31). A story mission there gets a raid by that fleet as a second battle, fought first. Without campaign flags 2 and 3 the fleet stays there.
 - **Fleet limits:** 14 ships (`MaxShips`), and 4000 fleet points for a new officer (`StartingFleetPointCap`). A larger starting fleet still works.
 
 ## The story script

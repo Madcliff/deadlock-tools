@@ -334,7 +334,7 @@ python -m deadlock_tools missions copy 4 my_mission_1 --title "Ambush at Scorpia
 | `fleet CAMPAIGN NAME [--location PLACE] [--ships LIST] [--officer NAME[:SPECIALISATION[:XP]]]` | Add or change a starting fleet. The fleet `Daidalos` always exists and holds the Daidalos plus the ships you give it. |
 | `removefleet CAMPAIGN NAME`, `delete CAMPAIGN` | Remove a fleet or the campaign. |
 
-Options of `create` and `set`: `--description`, `--tylium`, `--rp`, and `--on RULE` / `--off RULE`. Rules: `cylonFleets`, `resourceMissions`, `jumpLimits`, `colonyIncome`, `recruitOfficers`; all start on.
+Options of `create` and `set`: `--description`, `--tylium`, `--rp`, and `--on RULE` / `--off RULE`. Rules: `cylonFleets`, `resourceMissions`, `jumpLimits`, `colonyIncome`, `recruitOfficers`; all start on. With `cylonFleets` off the Cylons have no fleets on the map, only the ones in missions.
 
 To change who the player fights or where, copy a mission with `missions copy` and use the copy. After moving a mission to Marathon or Avalon, save the campaign again: those places are hidden until its script shows them. Saves of a deleted campaign don't work with a later campaign that gets the same number.
 

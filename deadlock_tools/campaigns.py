@@ -30,7 +30,7 @@ MAX_MISSIONS, MAX_FLEETS, MAX_DELAY = 60, 8, 50
 OFFICER_XP = 20000
 SPECIALISATION = "NCICOBNCMNO"
 # rule: (ChangeCampaignFlags numbers, label)
-RULES = {"cylonFleets": ((2, 3), "The Cylons build fleets and move them"),
+RULES = {"cylonFleets": ((2, 3), "The Cylons start with a fleet, build more and move them"),
          "resourceMissions": ((0,), "Resource missions appear"),
          "jumpLimits": ((1, 6), "Jumps have a limited range and a cooldown"),
          "colonyIncome": ((5,), "Colonies pay Tylium and RP"),
@@ -492,7 +492,7 @@ def save(S, files, spec):
         fleet["Name"] = what
         colonial.append(fleet)
         ships += more
-    enemies = copy.deepcopy(cylons)
+    enemies = copy.deepcopy(cylons) if rules["cylonFleets"] else []     # one that never moves would raid every mission at Marathon
     for n, fleet in enumerate(enemies, 1):                       # the names hold text placeholders that only the stock start fills in
         fleet["Name"] = "Cylon Fleet %d" % n
     start = {**copy.deepcopy(model), "DifficultyLevels": sorted(fleets.difficulty_names(S)), "OverrideInitialFleets": True, "ColonialFleets": colonial,
