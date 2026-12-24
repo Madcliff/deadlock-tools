@@ -71,14 +71,19 @@ def install():
     return [str(path) for path in paths]
 
 
+def program():
+    """What is running: the standalone executable, the .pyz or the package folder."""
+    return sys.executable if getattr(sys, "frozen", False) else config.ZIPAPP or config.PACKAGE_DIR
+
+
 def build_stamp():
-    files = [config.ZIPAPP] if config.ZIPAPP else Path(config.PACKAGE_DIR).glob("*.py")
-    return max(os.stat(path).st_mtime_ns for path in files)
+    path = Path(program())
+    return max(os.stat(file).st_mtime_ns for file in (path.glob("*.py") if path.is_dir() else [path]))
 
 
 def identity():
     """Which editor this is. A rebuilt .pyz has another stamp, so a click never reopens the old version."""
-    return {"app": "deadlock-tools", "program": config.ZIPAPP or config.PACKAGE_DIR, "build": str(build_stamp())}
+    return {"app": "deadlock-tools", "program": program(), "build": str(build_stamp())}
 
 
 def find_running(ports, wanted):

@@ -46,6 +46,15 @@ class LauncherTest(unittest.TestCase):
             system.stdout.isatty.return_value = True
             self.assertFalse(launcher.clicked())
 
+    def test_the_standalone_executable_is_identified_by_its_own_file(self):
+        # the packed app has no .py files on disk, and its package folder is a new temporary one on each start
+        program = self.root / "DeadlockTools.exe"
+        program.write_bytes(b"app")
+        with patch.object(sys, "frozen", True, create=True), patch.object(sys, "executable", str(program)), \
+                patch.object(config, "PACKAGE_DIR", str(self.root / "missing")):
+            identity = launcher.identity()
+        self.assertEqual((identity["program"], identity["build"]), (str(program), str(program.stat().st_mtime_ns)))
+
     def free_port(self):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
