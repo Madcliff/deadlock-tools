@@ -13,15 +13,25 @@ The editor keeps changes in the configured work folder, mirroring `BSG_Data/`: l
 
 ## Standalone Windows build
 
-Download `DeadlockTools-Windows-x64.zip` from the [GitHub releases](https://github.com/Madcliff/deadlock-tools/releases). Extract it to a writable folder and double-click `DeadlockTools.exe`. It opens the editor in your default browser and keeps its console open while the editor is running. Settings and staged outputs live beside the executable. For CLI use, run `DeadlockTools.exe --help` from PowerShell. The same release also includes `deadlock.pyz`, the rebuilt combined editor for systems with Python installed.
+Download `DeadlockTools-Windows-x64.zip` from the [GitHub releases](https://github.com/Madcliff/deadlock-tools/releases). Extract it to a writable folder and double-click `DeadlockTools.exe`. It opens the editor in your default browser and keeps its console open while the editor is running. Settings and staged outputs live beside the executable. For CLI use, run `DeadlockTools.exe --help` from PowerShell.
+
+## Linux build
+
+Download `DeadlockTools-Linux-x64.tar.gz` from the same page (64-bit Intel/AMD, glibc 2.28 or newer). It has its own Python, so nothing needs installing to start the editor:
+
+```bash
+tar xf DeadlockTools-Linux-x64.tar.gz
+./DeadlockTools/DeadlockTools                            # opens the editor in your browser
+./DeadlockTools/DeadlockTools gui --install-launcher     # once: add it to the application menu
+```
+
+Settings and staged outputs live in that folder. For CLI use, run `./DeadlockTools/DeadlockTools --help`. Rebuilding the custom-module DLL also needs bash and Mono (see above).
+
+`deadlock.pyz` in the same release is the combined editor alone, for systems with Python installed. Its bundled UnityPy, used for UI layout and shortcut edits, needs Python 3.12 on 64-bit Linux.
 
 ## Start with a click on Linux
 
-Run this once, or use **Settings → Add to application menu** in the editor:
-
-```bash
-python3 deadlock.pyz gui --install-launcher
-```
+Use **Settings → Add to application menu** in the editor, or the `gui --install-launcher` command above (`python3 deadlock.pyz gui --install-launcher` for the `.pyz`).
 
 **Deadlock Tools** then appears in your application menu and opens the editor in your default browser. A clickable `Deadlock Tools.desktop` is also written beside the `.pyz`. Clicking again reopens the editor that is already running. It has no console window, so stop it with **Settings → Quit editor**. Run the command again if you move the `.pyz`.
 
@@ -91,6 +101,7 @@ deadlock_tools/     the package (python -m deadlock_tools <tool>)
   shipdb.py  weapons.py  dll.py  bundle_xor.py  editor.py (gui)
 legacy/             old single-purpose scripts, superseded by the tools above (kept for reference)
 scripts/build_pyz.py  builds dist/deadlock.pyz, the whole toolkit as one file
+scripts/build_linux.py  builds the Linux download: deadlock.pyz with its own Python
 tests/              unit tests + byte-for-byte regression tests
 ```
 
