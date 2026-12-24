@@ -328,6 +328,28 @@ python -m deadlock_tools missions set 4 --location Scorpia --rp 600
 python -m deadlock_tools missions copy 4 my_mission_1 --title "Ambush at Scorpia"
 ```
 
+### Campaigns of your own
+
+`python -m deadlock_tools campaigns` makes campaigns from story missions, like the editor's **Campaigns** tab. They appear in the game's New Campaign menu below the originals, which can't be changed here. It needs the game's complete `BSG_Data` as `levels`.
+
+| Command | Effect |
+|---|---|
+| `list`, `show CAMPAIGN [--json]` | Your campaigns; one campaign's missions, fleets, resources and rules. `CAMPAIGN` is a number or a title. |
+| `missions`, `ships` | Missions a campaign can use, and ships a starting fleet can have. |
+| `create TITLE --missions LIST [options]` | Make a campaign. `LIST` is numbers or scene names in playing order; `4:2` makes the game wait two rounds before it offers mission 4. |
+| `set CAMPAIGN [options]` | Change it. Options you leave out keep their value. |
+| `fleet CAMPAIGN NAME [--location PLACE] [--ships LIST] [--officer NAME[:SPECIALISATION[:XP]]]` | Add or change a starting fleet. The fleet `Daidalos` always exists and holds the Daidalos plus the ships you give it. |
+| `removefleet CAMPAIGN NAME`, `delete CAMPAIGN` | Remove a fleet or the campaign. |
+
+Options of `create` and `set`: `--description`, `--tylium`, `--rp`, and `--on RULE` / `--off RULE`. Rules: `cylonFleets`, `resourceMissions`, `jumpLimits`, `colonyIncome`, `recruitOfficers`; all start on. With `cylonFleets` off the Cylons have no fleets on the map, only the ones in missions.
+
+To change who the player fights or where, copy a mission with `missions copy` and use the copy. After moving a mission to Marathon or Avalon, save the campaign again: those places are hidden until its script shows them. The intro and ending videos are those of the base campaign. Saves of a deleted campaign don't work with a later campaign that gets the same number.
+
+```bash
+python -m deadlock_tools campaigns create "Shadow of Scorpia" --missions 1,4:1,quorum_mission_1 --tylium 5000 --rp 900
+python -m deadlock_tools campaigns fleet "Shadow of Scorpia" "Second Fleet" --location Picon --ships jupiter-battlestar,adamant --officer "Ada Vance:Fire:3000"
+```
+
 ## Mod packages
 
 ```sh

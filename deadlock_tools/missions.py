@@ -269,12 +269,14 @@ def overview(S, files):
     """{"missions": [...], "locations": [...], "ships": {type: ship type name}, ...} for the mission list and its forms"""
     scripts, levels, text = script_names(files), scene_files(files), titles(files)
     places, use = locations(S, scripts, files), campaign_use(scripts, files)
+    from deadlock_tools import campaigns                         # which needs this module
+    called = {**CAMPAIGNS, **campaigns.names(S, files)}
     missions = []
     for number, info in enumerate(_missions(S, files), 1):
         scene = info["EnvironmentName"]
         missions.append({"number": number, "title": text.get(info["DescriptionID"], "") or info["name"], "scene": scene, "file": levels.get(scene),
                          "location": info["AnchorPointId"], "tylium": info["StoryRewards"]["Tylium"], "rp": info["StoryRewards"]["ReqPoints"],
-                         "campaigns": [CAMPAIGNS.get(c, "Campaign %d" % c) for c in sorted(use.get(scene, []))]})
+                         "campaigns": [called.get(c, "Campaign %d" % c) for c in sorted(use.get(scene, []))]})
     return {"missions": missions, "locations": places, "veterancy": sd.enum_names(S, S.typedef_index(VETERANCY)),
             "difficulties": sd.enum_names(S, S.typedef_index(DIFFICULTY)), "maxEnemies": MAX_ENEMIES}
 
