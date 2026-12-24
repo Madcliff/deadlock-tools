@@ -1,6 +1,6 @@
 # Adding a campaign
 
-How campaigns are stored, and what a test campaign showed. Checked on GOG 1.5.113, 32-bit, in a separate copy of the game (`campaign-test/`). Missions can be copied and edited with the **Missions** tab or `deadlock missions`; the campaign entry and story script have no tool yet. Part of the [engine map](engine-map.md); see [engine-campaign.md](engine-campaign.md) for how a turn works.
+How campaigns are stored, and what a test campaign showed. Checked on GOG 1.5.113, 32-bit, in a separate copy of the game (`campaign-test/`). Missions can be copied and edited with the **Missions** tab or `deadlock missions`; campaigns are made with the **Campaigns** tab or `deadlock campaigns`. Part of the [engine map](engine-map.md); see [engine-campaign.md](engine-campaign.md) for how a turn works.
 
 **A new campaign needs data edits only. No DLL change was needed.**
 
@@ -22,7 +22,11 @@ An entry sets the title and description text IDs, the DLC required (-1 for none)
 
 - **Own starting fleets** need `OverrideInitialFleets` = 1.
 - **Starting resources** are applied by the `PlayCinematicSequence` action that has `isIntro` set. A script without one starts without them.
-- **`BlueprintInfo`** in `WarRoomDataTables` needs a row for the new campaign type. An empty row is enough: it inherits every row above it.
+- **`BlueprintInfo`** in `WarRoomDataTables` needs a row for the new campaign type. An empty row is enough: it inherits every row above it. Inherited blueprints lose their mission gate (it becomes -1), so they can be researched from the start.
+- **`HasTutorial`** = 1 shows the "Disable Tutorial" checkbox when a campaign starts. With it ticked, the tutorial checks count their missions as completed.
+- **A starting fleet without an officer** needs a commander with an empty name. The game then shows the fleet without one.
+- **Ship positions** (`FleetShip.ShipPosition`) are places in the deployment area: x and z from -300 to 300, y from 0 to 100. The game clamps positions outside it, so ships placed too far out end up inside each other, turn red, and PROCEED stays hidden. Hulls are up to 90 in radius (`CollisionExclusionZoneRadius`), so 180 between ships fits every type. The Daidalos stands at z -240.
+- **Fleet limits:** 14 ships (`MaxShips`), and 4000 fleet points for a new officer (`StartingFleetPointCap`). A larger starting fleet still works.
 
 ## The story script
 
@@ -32,14 +36,35 @@ The usual shape:
 
 | Set | Actions |
 |---|---|
-| Intro | `PlayCinematicSequence` (intro), `LoadWarroom`, `ChangeCampaignFlags`, `NextActionSet` |
+| Intro | `PlayCinematicSequence` (intro), `LoadWarroom`, `WaitForWarroomReady`, `ChangeCampaignFlags`, `NextActionSet` |
 | Each mission | `AddStoryMission`, `WaitForEvent` 0 (battle result closed), `LoadWarroom`, `WaitForEvent` 1 (mission complete), `NextActionSet` |
 | End | `PlayCinematicSequence` (outro), `FinishCampaign`, `LoadMainMenu` |
 
-- `AddStoryMission` can wait a number of rounds (`MinDelayRounds`).
+- `AddStoryMission` can wait a number of rounds (`MinDelayRounds`). It only completes while the Articles of Colonization are enabled. They switch off when fewer than half the colonies are allied, unless campaign flag 9 is set, and then the story stops.
+- `ChangeAnchorPoint` needs a `WaitForWarroomReady` before it. `LoadWarroom` completes before the map places exist, and the action then throws a `NullReferenceException` and the campaign never offers a mission.
+- `WaitForEvent` 1 (mission complete) also fires for secondary missions, numbers 15 to 22.
 - `FinishCampaign` deletes the autosave. Its `CampaignId` drives the campaign achievement, so use an ID the stock campaigns don't (they use 0 to 4; the test used 99).
 - Don't let `LoadMainMenu` run while a war room is still loading. The two scene changes collide and the player is left in the war room. An outro before it avoids that.
 - Resuming a save enables the current action but does not run it. The game expects saves to sit on a waiting action.
+
+### Campaign flags
+
+`ChangeCampaignFlags` switches these. All are off when a campaign starts.
+
+| Number | Flag |
+|---|---|
+| 0 | Resource missions appear |
+| 1 | FTL jumps have a limited range |
+| 2, 3 | Cylons build fleets; Cylon fleets move |
+| 4 | Officers can be recruited |
+| 5 | Colonies pay Tylium and RP |
+| 6 | FTL cooldowns |
+| 7, 8 | Cylons ignore jump limits; Cylons ignore cooldowns |
+| 9 | The Articles of Colonization can't be switched off |
+| 10 | Remove all alliances |
+| 11 | Ghost Fleet active |
+| 12 | No Cylon threat |
+| 13 | No trade |
 
 ## Story missions
 
@@ -52,7 +77,7 @@ The usual shape:
 
 ### Map locations
 
-`AnchorPointId` is the `AnchorId` of an `AnchorPoint` object in the war room scene; the object's name is the place (Scorpia is 15, Picon 3, Caprica 1). Points with `StartVisible` 0 stay hidden until a `ChangeAnchorPoint` action shows them: the starlane stations 20 to 25, Marathon 31, Avalon 55 and a few more. 999 means the campaign script picks the place (Ghost Fleet Offensive and Armistice).
+`AnchorPointId` is the `AnchorId` of an `AnchorPoint` object in the war room scene; the object's name is the place (Scorpia is 15, Picon 3, Caprica 1). The four star systems are linked only by the starlane stations: 20 and 21 (systems 0 and 1), 22 (0 and 2), 23 (1 and 3), 24 and 25 (2 and 3). A campaign that never shows them leaves each fleet stuck in its system. Points with `StartVisible` 0 stay hidden until a `ChangeAnchorPoint` action shows them: the starlane stations 20 to 25, Marathon 31, Avalon 55 and a few more. 1000 is the staging ground. 999 means the campaign script picks the place (Ghost Fleet Offensive and Armistice).
 
 ## Copying a mission
 
@@ -62,7 +87,7 @@ A story mission can be copied into its own scene and changed without touching th
 
 1. **Copy the level file** to the next free number, `level123`, and `sharedassets21.assets` to `sharedassets123.assets`. The `.resS` files are referenced by name, so the copy keeps using the originals.
 2. **Add the scene to the build list**: `BuildSettings.scenes` in `globalgamemanagers`. The position in the list is the level number.
-3. **Add a `StoryMissionInfo` entry** with the new scene name, in level5 and level85. It has its own map location, rewards and prerequisites.
+3. **Add a `StoryMissionInfo` entry** with the new scene name, in level5 and level85. It has its own map location, rewards and prerequisites. A prerequisite of type 1 is a ship ID (-1 the Daidalos, -2 Galactica, -10 special); type 0 is a squadron.
 4. **Name the scene in the campaign script** with `AddStoryMission`.
 
 ### Changing the enemies
@@ -97,7 +122,7 @@ Some missions carry extra scripts next to `Scenario`. `story_mission_2` has `Spa
 
 ## Tutorial popups
 
-The stock "build ships" tutorial appeared with `story_mission_3` and blocked End Turn. `HasTutorial` = 0 only hides the checkbox, so the player can't turn the tutorial off. The test disabled it in the save.
+The stock "build ships" tutorial appeared with `story_mission_3` and blocked End Turn. `HasTutorial` = 0 only hides the checkbox, so the player can't turn the tutorial off. The Campaigns tool sets it to 1, so the player can.
 
 ## What was tested
 

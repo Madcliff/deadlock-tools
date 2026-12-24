@@ -141,6 +141,19 @@ Commander rank extension reports the first rank that exceeds the XP limit. A gro
 
 `missions ships` and `missions locations` list what the two selection boxes offer.
 
+## Campaigns
+
+| Control | Button | Endpoint → tool |
+|---|---|---|
+| Your campaigns, one opened in the form | **New campaign** | `/api/campaigns` → `campaigns list`, `campaigns show` |
+| Title, description, starting Tylium and RP | Create campaign / Save campaign | `/api/campaigns/save` → `campaigns create`, `campaigns set` |
+| Missions: add, order (↑ ↓), wait in rounds, remove | the same | `/api/campaigns/save` → `--missions` |
+| Starting fleets: name, place, ships and ship names, officer (name, fleet skill, XP); **Add fleet**, **Remove fleet** | the same | `/api/campaigns/save` → `campaigns fleet`, `campaigns removefleet` |
+| Rules (five checkboxes) | the same | `/api/campaigns/save` → `--on`, `--off` |
+| – | **Delete campaign** (asks first) | `/api/campaigns/delete` → `campaigns delete` |
+
+The selection boxes offer what `campaigns missions` and `campaigns ships` list.
+
 ## Database
 
 The remaining `shipdb` table commands, grouped by subject: Ships (list, inspect, veterancy, XP per rank, copy

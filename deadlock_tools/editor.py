@@ -1089,6 +1089,28 @@ class Project:
         self._view = None
         return {"ok": True, "number": number, "log": log, "files": sorted(changed), "backup": backup}
 
+    def campaigns(self, body):
+        """Campaigns page: the campaigns made here, and the missions, ships and places to choose from"""
+        from deadlock_tools import campaigns as cam
+        return cam.overview(self.S, self._mission_files(bool(body.get("fresh")))[0])
+
+    def save_campaign(self, body):
+        """create a campaign, or change one made here"""
+        from deadlock_tools import campaigns as cam
+        with self.lock:
+            changed, kind, log = cam.save(self.S, self._mission_files(bool(body.get("fresh")))[0], body["campaign"])
+            backup = self._save_levels(changed, "campaign")
+        self._view = None
+        return {"ok": True, "type": kind, "log": log, "files": sorted(changed), "backup": backup}
+
+    def delete_campaign(self, body):
+        from deadlock_tools import campaigns as cam
+        with self.lock:
+            changed, log = cam.delete(self.S, self._mission_files(bool(body.get("fresh")))[0], int(body["type"]))
+            backup = self._save_levels(changed, "campaign-delete")
+        self._view = None
+        return {"ok": True, "log": log, "files": sorted(changed), "backup": backup}
+
     def squadron_bays(self, body):
         """add an existing squadron type to the launch bays of its carriers that take another type"""
         from deadlock_tools import squadron_types as sqt
@@ -2542,6 +2564,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/missions": return self.send(P.missions(body))
             if self.path == "/api/missions/save": return self.send(P.save_mission(body))
             if self.path == "/api/missions/copy": return self.send(P.copy_mission(body))
+            if self.path == "/api/campaigns": return self.send(P.campaigns(body))
+            if self.path == "/api/campaigns/save": return self.send(P.save_campaign(body))
+            if self.path == "/api/campaigns/delete": return self.send(P.delete_campaign(body))
             if self.path == "/api/allocations/save": return self.send(P.save_allocations(body))
             if self.path == "/api/bays": return self.send(P.bays(body["path"]))
             if self.path == "/api/bays/realign":
@@ -2759,7 +2784,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
 @media(max-width:770px){.localisation-editor{grid-template-columns:1fr}.localisation-results{max-height:28vh}}
 </style></head><body>
 <header><h1>Deadlock Ship Editor</h1>
-<nav><button data-t="ships" class="on">Ships</button><button data-t="dll">DLL</button><button data-t="commanders">Commanders</button><button data-t="squadrons">Squadrons</button><button data-t="balance">Game balance</button><button data-t="missions">Missions</button><button data-t="tools">Database</button><button data-t="localisation">Localisation</button><button data-t="armaments">Armaments</button><button data-t="mods">Mods</button><button data-t="settings">Settings</button></nav>
+<nav><button data-t="ships" class="on">Ships</button><button data-t="dll">DLL</button><button data-t="commanders">Commanders</button><button data-t="squadrons">Squadrons</button><button data-t="balance">Game balance</button><button data-t="missions">Missions</button><button data-t="campaigns">Campaigns</button><button data-t="tools">Database</button><button data-t="localisation">Localisation</button><button data-t="armaments">Armaments</button><button data-t="mods">Mods</button><button data-t="settings">Settings</button></nav>
 <span class="sp"></span><span id="pend" class="hint"></span>
 <label class="hint" title="Shows the original values. The next save starts from the originals and leaves out edits already in the work folder for the files it writes. The box is unticked after that save."><input type="checkbox" id="fresh"> start from the originals</label>
 <button class="sec" id="discard" disabled title="Throw away unsaved ship and bundle edits">Discard changes</button><button class="pri" id="apply" disabled title="Write the level record, bundle and weapon layout edits for this ship to the work tree">Save ship</button></header>
@@ -2769,6 +2794,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
 <section id="tab-squadrons" hidden style="padding:16px 20px;max-width:1250px"></section>
 <section id="tab-balance" hidden style="padding:16px 20px;max-width:1250px"></section>
 <section id="tab-missions" hidden style="padding:16px 20px;max-width:1400px"></section>
+<section id="tab-campaigns" hidden style="padding:16px 20px;max-width:1400px"></section>
 <section id="tab-tools" hidden style="padding:16px 20px;max-width:1100px"></section>
 <section id="tab-armaments" hidden style="padding:16px 20px;max-width:1250px"></section>
 <section id="tab-localisation" hidden style="padding:16px 20px;max-width:1250px"></section>
@@ -3141,7 +3167,7 @@ async function saveShip(){
  }finally{savingShip=false;updPend()}
 }
 $('#apply').onclick=saveShip;
-document.querySelectorAll('header nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('header nav button').forEach(x=>x.classList.toggle('on',x===b));for(const id of ['#pend','#apply','#discard'])$(id).hidden=b.dataset.t!=='ships';for(const t of ['ships','dll','commanders','squadrons','balance','missions','tools','localisation','armaments','mods','settings'])$('#tab-'+t).hidden=t!==b.dataset.t;if(b.dataset.t==='dll')loadDll();if(b.dataset.t==='commanders')loadCommanders();if(b.dataset.t==='squadrons')loadSquadrons();if(b.dataset.t==='balance')loadFleets();if(b.dataset.t==='missions')loadMissions();if(b.dataset.t==='tools')loadTools();if(b.dataset.t==='localisation')loadLocalisation();if(b.dataset.t==='armaments')loadArmaments();if(b.dataset.t==='mods')loadMods();if(b.dataset.t==='settings')loadSettings()});
+document.querySelectorAll('header nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('header nav button').forEach(x=>x.classList.toggle('on',x===b));for(const id of ['#pend','#apply','#discard'])$(id).hidden=b.dataset.t!=='ships';for(const t of ['ships','dll','commanders','squadrons','balance','missions','campaigns','tools','localisation','armaments','mods','settings'])$('#tab-'+t).hidden=t!==b.dataset.t;if(b.dataset.t==='dll')loadDll();if(b.dataset.t==='commanders')loadCommanders();if(b.dataset.t==='squadrons')loadSquadrons();if(b.dataset.t==='balance')loadFleets();if(b.dataset.t==='missions')loadMissions();if(b.dataset.t==='campaigns')loadCampaigns();if(b.dataset.t==='tools')loadTools();if(b.dataset.t==='localisation')loadLocalisation();if(b.dataset.t==='armaments')loadArmaments();if(b.dataset.t==='mods')loadMods();if(b.dataset.t==='settings')loadSettings()});
 let bundleForm;
 let activeBundle;
 const openedBundles=new Map();
@@ -5300,12 +5326,90 @@ async function loadMissions(message,open){
    el('div',{class:'card'},el('h3',{},'Enemy ships'),el('p',{class:'hint'},'Round -1 means the ship is there when the battle starts. Drag a ship on the map to move it; the map shows the battle from above, with a line every 1000 units. A new ship brings the loadout it has in the mission it is copied from.'),
     el('div',{style:'overflow-x:auto'},el('table',{class:'alloc'},el('thead',{},el('tr',{},...head.map(h=>el('th',{style:'text-align:left;font-weight:normal'},h)))),table)),el('div',{class:'row'},what,add),map),
    el('div',{class:'row'},save,discard,msg),
-   el('details',{class:'card'},el('summary',{},'Copy this mission'),el('p',{class:'hint'},'Makes a separate mission with its own number from the saved version. Use it in a campaign of your own: in one of the game’s campaigns, its high number would unlock every ship and strengthen the enemy fleets.'),el('div',{class:'row'},el('label',{},'Scene name ',scene),el('label',{},'Title ',title),copy)));
+   el('details',{class:'card'},el('summary',{},'Copy this mission'),el('p',{class:'hint'},'Makes a separate mission with its own number from the saved version. Use it in a campaign of your own: in one of the game’s own campaigns, its high number would unlock every ship and strengthen the enemy fleets.'),el('div',{class:'row'},el('label',{},'Scene name ',scene),el('label',{},'Title ',title),copy)));
   draw();
  }
  search.oninput=camp.onchange=drawList;drawList();
  box.replaceChildren(el('p',{class:'hint'},'The story missions of every campaign: who you fight, where the mission is on the map, and what it pays. A battle already saved keeps its ships.'),el('div',{class:'row'},camp,search,status),el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor));
  if(chosen)await show(chosen);else editor.replaceChildren(el('div',{class:'card'},el('p',{class:'hint'},'Choose a mission on the left.')));
+}
+async function loadCampaigns(message,open){
+ const box=$('#tab-campaigns');box.replaceChildren(el('p',{class:'hint'},'Loading campaigns…'));
+ const fresh=()=>$('#fresh').checked;
+ let data;try{data=await api('/api/campaigns',{fresh:fresh()})}catch(e){box.replaceChildren(el('p',{class:'msg-bad'},e.message));return}
+ const place=Object.fromEntries(data.places.map(p=>[p.id,p.name])),ship=Object.fromEntries(data.ships.map(s=>[s.type,s])),mission=Object.fromEntries([...data.missions].reverse().map(m=>[m.scene,m]));
+ const list=el('div',{style:'flex:0 0 260px'}),editor=el('div',{style:'flex:1;min-width:480px'}),status=el('span',{class:message?'msg-ok':'hint'},message||'');
+ let chosen=null,dirty=false;
+ const leave=()=>!dirty||confirm('Throw away the unsaved changes to this campaign?');
+ function drawList(){
+  list.replaceChildren(...data.campaigns.map(c=>el('button',{class:'sec',style:'display:block;width:100%;text-align:left;margin:0 0 4px;white-space:normal'+(c.type===chosen?';border-color:var(--accent)':''),onclick:()=>{if(leave())show(c)}},
+   el('strong',{},c.title),el('br'),el('span',{class:'hint'},c.missions.length+(c.missions.length===1?' mission':' missions')))),
+   data.campaigns.length?'':el('p',{class:'hint'},'You have no campaigns yet.'),el('button',{class:'pri',onclick:()=>{if(leave())show(data.new)}},'New campaign'));
+ }
+ function show(original){
+  chosen=original.type;dirty=false;status.textContent='';drawList();
+  const c=JSON.parse(JSON.stringify(original)),msg=el('span',{class:'hint'}),save=el('button',{class:'pri'},c.type===null?'Create campaign':'Save campaign');
+  const touch=()=>{dirty=true;msg.className='hint';msg.textContent='Unsaved changes'};
+  const field=(tag,attrs,set,...kids)=>{const i=el(tag,attrs,...kids);i.onchange=()=>{set(i.value);touch()};return i};
+  const number=(value,max,label,set)=>{const i=el('input',{type:'number',min:0,max,step:1,value,style:'width:7em','aria-label':label});i.onchange=()=>{if(i.value!==''&&i.checkValidity())set(Number(i.value));touch()};return i};
+  const choose=(options,value,label,set)=>{const s=el('select',{'aria-label':label},...options.map(([id,text])=>el('option',{value:id,selected:String(id)===String(value)},text)));s.onchange=()=>{set(Number(s.value));touch()};return s};
+  const starts=data.places.filter(p=>data.startPlaces.includes(p.id)).map(p=>[p.id,p.name]);
+  const missions=el('tbody',{}),picker=el('select',{'aria-label':'Mission to add',style:'max-width:32em'}),refused=data.missions.filter(m=>m.refusal);
+  function drawMissions(){
+   const move=(i,by)=>{const [row]=c.missions.splice(i,1);c.missions.splice(i+by,0,row);touch();drawMissions()};
+   missions.replaceChildren(...c.missions.map((row,i)=>{const m=mission[row.scene],name=m?m.title:row.scene+' (missing)';
+    return el('tr',{},el('td',{},String(i+1)),el('td',{},name),el('td',{class:'hint'},m?place[m.location]||'':''),
+     el('td',{},number(row.delay,data.limits.delay,'Rounds to wait before '+name,v=>row.delay=v)),
+     el('td',{style:'white-space:nowrap'},el('button',{class:'sec',disabled:!i,'aria-label':'Move '+name+' up',onclick:()=>move(i,-1)},'↑'),' ',el('button',{class:'sec',disabled:i===c.missions.length-1,'aria-label':'Move '+name+' down',onclick:()=>move(i,1)},'↓'),' ',
+      el('button',{class:'sec','aria-label':'Remove '+name,onclick:()=>{c.missions.splice(i,1);touch();drawMissions()}},'Remove')))}));
+   const free=data.missions.filter(m=>!m.refusal&&mission[m.scene]===m&&!c.missions.some(r=>r.scene===m.scene)),groups={};
+   for(const m of free)(groups[m.campaigns[0]||'Your missions']??=[]).push(m);
+   picker.replaceChildren(...Object.entries(groups).map(([label,rows])=>el('optgroup',{label},...rows.map(m=>el('option',{value:m.scene},m.title+' ('+(place[m.location]||'?')+')')))));
+   addMission.disabled=!free.length||c.missions.length>=data.limits.missions;
+  }
+  const addMission=el('button',{class:'sec',onclick:()=>{c.missions.push({scene:picker.value,delay:0});touch();drawMissions()}},'Add mission');
+  const fleets=el('div',{});
+  function drawFleets(){fleets.replaceChildren(...[c.daidalos,...c.fleets].map((f,index)=>{
+   const lead=index===0,label=lead?'the Daidalos fleet':'fleet '+index,limit=data.limits.ships-(lead?1:0),points=f.ships.reduce((n,s)=>n+(ship[s.ship]?.points||0),0);
+   const what=el('select',{'aria-label':'Ship to add to '+label},...data.ships.map(s=>el('option',{value:s.type},s.name+' ('+s.points+(s.dlc?', DLC '+s.dlc:'')+')')));
+   const officer=f.officer,on=el('input',{type:'checkbox',checked:!!officer,'aria-label':'Officer in '+label,onchange:()=>{f.officer=on.checked?{name:'New Officer',specialisation:0,xp:0}:null;touch();drawFleets()}});
+   return el('div',{class:'card'},el('div',{class:'row'},lead?el('strong',{},'Daidalos fleet'):el('label',{},'Fleet name ',field('input',{type:'text',value:f.name,maxlength:30,'aria-label':'Name of '+label},v=>f.name=v)),
+     el('label',{},'Starts at ',choose(starts,f.location,'Start of '+label,v=>f.location=v)),lead?'':el('button',{class:'sec',onclick:()=>{c.fleets.splice(index-1,1);touch();drawFleets()}},'Remove fleet')),
+    lead?el('p',{class:'hint'},'The Daidalos is always here. You can give it an escort.'):'',
+    ...f.ships.map((s,i)=>el('div',{class:'row'},el('span',{style:'width:12em'},ship[s.ship]?.name||'Ship type '+s.ship),field('input',{type:'text',value:s.name||'',maxlength:40,placeholder:'Name','aria-label':'Name of ship '+(i+1)+' in '+label},v=>s.name=v),
+     el('button',{class:'sec','aria-label':'Remove ship '+(i+1)+' from '+label,onclick:()=>{f.ships.splice(i,1);touch();drawFleets()}},'Remove'))),
+    el('div',{class:'row'},what,el('button',{class:'sec',disabled:f.ships.length>=limit,onclick:()=>{f.ships.push({ship:Number(what.value),name:''});touch();drawFleets()}},'Add ship'),
+     el('span',{class:points>data.limits.points?'msg-bad':'hint'},points+' fleet points in ships; a new officer can lead '+data.limits.points)),
+    el('div',{class:'row'},el('label',{class:'chk'},on,' Officer'),...(officer?[el('label',{},'Name ',field('input',{type:'text',value:officer.name,maxlength:30,'aria-label':'Officer name in '+label},v=>officer.name=v)),
+     el('label',{},'Fleet skill ',choose(Object.entries(data.specialisations),officer.specialisation,'Officer skill in '+label,v=>officer.specialisation=v)),
+     el('label',{title:'The player spends it on promotions.'},'XP ',number(officer.xp,data.limits.xp,'Officer XP in '+label,v=>officer.xp=v))]:[])))}));
+   addFleet.disabled=c.fleets.length>=data.limits.fleets}
+  const addFleet=el('button',{class:'sec',onclick:()=>{c.fleets.push({name:'Fleet '+(c.fleets.length+2),location:c.daidalos.location,officer:null,ships:[{ship:data.ships[0].type,name:''}]});touch();drawFleets()}},'Add fleet');
+  save.onclick=async()=>{
+   const bad=[...editor.querySelectorAll('input')].find(i=>!i.disabled&&((i.type==='number'&&i.value==='')||!i.checkValidity()));
+   if(bad){bad.reportValidity();msg.className='msg-bad';msg.textContent=bad.getAttribute('aria-label')+' is not valid.';return}
+   if(!c.missions.length){msg.className='msg-bad';msg.textContent='Add at least one mission.';return}
+   save.disabled=true;msg.className='hint';msg.textContent='Saving…';
+   try{const r=await api('/api/campaigns/save',{campaign:c,fresh:fresh()});originalsUsed();await loadCampaigns(r.log.join(' | ')+(r.backup?' (backup: '+r.backup+')':''),r.type)}
+   catch(e){msg.className='msg-bad';msg.textContent=e.message;save.disabled=false}};
+  const remove=el('button',{class:'sec',onclick:async()=>{if(!confirm('Delete the campaign “'+original.title+'”? Saved games of it will stop working.'))return;
+   try{const r=await api('/api/campaigns/delete',{type:c.type,fresh:fresh()});originalsUsed();await loadCampaigns(r.log.join(' | ')+(r.backup?' (backup: '+r.backup+')':''))}
+   catch(e){msg.className='msg-bad';msg.textContent=e.message}}},'Delete campaign');
+  editor.replaceChildren(el('div',{class:'card'},el('h2',{},c.type===null?'New campaign':original.title),
+    el('div',{class:'row'},el('label',{},'Title ',field('input',{type:'text',value:c.title,maxlength:60,'aria-label':'Title'},v=>c.title=v)),el('label',{},'Starting Tylium ',number(c.tylium,1000000,'Starting Tylium',v=>c.tylium=v)),el('label',{},'Starting RP ',number(c.rp,1000000,'Starting RP',v=>c.rp=v))),
+    el('label',{},'Description',field('textarea',{rows:3,maxlength:1000,style:'width:100%;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px;font:inherit','aria-label':'Description'},v=>c.description=v,c.description.replaceAll('<br>','\n')))),
+   el('div',{class:'card'},el('h3',{},'Missions'),el('p',{class:'hint'},'The game offers them one at a time, from top to bottom. “Wait” is the number of rounds before the mission appears. To change who you fight or where, copy a mission on the Missions tab first and use the copy.'),
+    el('div',{style:'overflow-x:auto'},el('table',{class:'alloc'},el('thead',{},el('tr',{},...['','Mission','Place','Wait',''].map(h=>el('th',{style:'text-align:left;font-weight:normal'},h)))),missions)),el('div',{class:'row'},picker,addMission),
+    el('details',{},el('summary',{},refused.length+' missions can’t be used'),...refused.map(m=>el('p',{class:'hint'},m.title+': '+m.refusal+'.')))),
+   el('div',{class:'card'},el('h3',{},'Starting fleets'),el('p',{class:'hint'},'Ships start with a standard loadout, which the player can change in the war room.'),fleets,addFleet),
+   el('div',{class:'card'},el('h3',{},'Rules'),...Object.entries(data.rules).map(([key,label])=>{const i=el('input',{type:'checkbox',checked:c.rules[key],onchange:()=>{c.rules[key]=i.checked;touch()}});return el('div',{},el('label',{class:'chk'},i,' '+label))})),
+   el('div',{class:'row'},save,c.type===null?'':remove,msg));
+  drawMissions();drawFleets();
+ }
+ drawList();
+ box.replaceChildren(el('p',{class:'hint'},'Make a campaign of your own. It appears in the game’s New Campaign menu next to the originals, which stay as they are.'),el('div',{class:'row'},status),el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor));
+ const found=data.campaigns.find(c=>c.type===open);
+ if(found){const text=status.textContent;show(found);status.textContent=text}else editor.replaceChildren(el('div',{class:'card'},el('p',{class:'hint'},'Choose a campaign, or make a new one.')));
 }
 async function runCommanderTool(id,values){
  const r=await api('/api/tools/run',{id,values,fresh:$('#fresh').checked});
