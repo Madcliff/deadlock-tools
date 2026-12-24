@@ -3531,9 +3531,37 @@ def double_weapons(src, dst, offset=(1.5, 0.0, 0.0), copies=0, munition_slots=No
     return dst
 
 
+TRENCH_RESET_PARTS = ("position", "rotation", "angles", "scale", "weapon", "quadrant")    # trench.RESET_PARTS
+
+
+def trench_options(a):
+    """(reset, layout) keyword dicts for trench.reset_mounts / trench.trench_layout from parsed options, or None each.
+    Raises ValueError for a setting given without its main option or out of range."""
+    reset = layout = None
+    if a.reset_mounts:
+        parts = tuple(p.strip().lower() for p in (a.reset_mounts_parts or ",".join(TRENCH_RESET_PARTS)).split(",") if p.strip())
+        unknown = sorted(set(parts) - set(TRENCH_RESET_PARTS))
+        if unknown or not parts:
+            raise ValueError("--reset-mounts-parts: unknown part(s) %s (choose from %s)" % (", ".join(unknown) or "(none)", ", ".join(TRENCH_RESET_PARTS)))
+        reset = {"selector": (a.reset_mounts_selector or "all").strip(), "parts": parts, "remove_extra": not a.reset_mounts_keep_extra}
+    elif a.reset_mounts_selector or a.reset_mounts_parts or a.reset_mounts_keep_extra:
+        raise ValueError("--reset-mounts-selector, --reset-mounts-parts and --reset-mounts-keep-extra need --reset-mounts DONOR")
+    if a.trench_layout:
+        gap = 4.0 if a.trench_gap is None else a.trench_gap
+        upper = 1 if a.trench_upper_rows is None else a.trench_upper_rows
+        if gap <= 0: raise ValueError("--trench-gap must be above 0")
+        if upper < 0: raise ValueError("--trench-upper-rows must be 0 or more")
+        if a.trench_floor_rows is not None and a.trench_floor_rows < 1: raise ValueError("--trench-floor-rows must be 1 or more")
+        layout = {"selector": a.trench_layout.strip(), "gap": gap, "upper_rows": upper, "floor_rows": a.trench_floor_rows}
+    elif a.trench_gap is not None or a.trench_upper_rows is not None or a.trench_floor_rows is not None:
+        raise ValueError("--trench-gap, --trench-upper-rows and --trench-floor-rows need --trench-layout SELECTOR")
+    return reset, layout
+
+
 def build_parser():
     ap = argparse.ArgumentParser(description="Edit a decrypted Deadlock ship bundle: clone / resize turrets, squadron and munition slots, ship systems and abilities.\nNothing is changed unless you pass its option. DLL patches live in dll.")
     g_weap = ap.add_argument_group("Weapons - cloning and resizing turrets")
+    g_trench = ap.add_argument_group("Weapons - trench layout and mount reset")
     g_slot = ap.add_argument_group("Squadron / munition slots")
     g_sys = ap.add_argument_group("Ship systems")
     g_custom = ap.add_argument_group("Custom ship modules")
@@ -3566,6 +3594,14 @@ LIMITS
     g_weap.add_argument("--clone-scale", type=float, metavar="S", help="size of the CLONED turrets (1 = same as the original, 0.6 = 60%% - mesh, barrel position and collider all shrink). Helps clones fit beside their neighbours")
     g_weap.add_argument("--scale", action="append", default=[], metavar="SELECTOR=S", help="resize EXISTING turrets matching SELECTOR (same selectors as --clone), repeatable, e.g. --scale fore=0.7. Visual/physical size only; damage and range are unchanged")
     g_weap.add_argument("--swap-weapon", action="append", default=[], metavar="[WHERE:]OLD=NEW", help="change every turret with weapon type OLD to type NEW (repeatable). WHERE limits it to a quadrant (fore, rear, port, starboard, dorsal, ventral), a mount-name prefix, or all (default); OLD may be * for any type. Weapon type ids are in --list-mounts and the editor's Armaments tab, e.g. --swap-weapon fore:4=121")
+    g_trench.add_argument("--trench-layout", metavar="SELECTOR", help="lay the turrets matching SELECTOR (a quadrant such as fore, all, or a mount-name prefix) out in mirrored rows along the mouth trench of the bow: the upper jaw's underside and the trench floor, then back along the side grooves (made for the Mercury / Mercury MK2 bow). Every turret gets MeshScale 1.0; extra clones that do not fit are removed. Runs after the other weapon options. See docs/game/ship-scale.md")
+    g_trench.add_argument("--trench-gap", type=float, metavar="GAP", help="--trench-layout: smallest distance between turrets in game units (default 4, the stock spacing of full-size turrets)")
+    g_trench.add_argument("--trench-upper-rows", type=int, metavar="N", help="--trench-layout: rows under the upper jaw (default 1; 2 gives a more compact mouth)")
+    g_trench.add_argument("--trench-floor-rows", type=int, metavar="N", help="--trench-layout: rows on the trench floor, counted back from the front (default: as many as the turrets need)")
+    g_trench.add_argument("--reset-mounts", metavar="DONOR_BUNDLE", help="put the weapon mounts back to how DONOR_BUNDLE (e.g. the vanilla bundle the ship was copied from; path or name) has them, matched by mount name, and remove mounts the donor lacks (such as _x2 clones). Runs before --trench-layout. Mount Transform scales are kept, so a --ship-scale hull keeps stock-size turrets")
+    g_trench.add_argument("--reset-mounts-selector", metavar="SELECTOR", help="--reset-mounts: only the mounts matching SELECTOR (quadrant, all or name prefix; default all)")
+    g_trench.add_argument("--reset-mounts-parts", metavar="PARTS", help="--reset-mounts: comma-separated parts to copy from the donor: " + ", ".join(TRENCH_RESET_PARTS) + " (default all), e.g. position to put turrets back in place but keep their weapon types")
+    g_trench.add_argument("--reset-mounts-keep-extra", action="store_true", help="--reset-mounts: keep mounts the donor does not have instead of removing them")
     g_weap.add_argument("--list-mounts", action="store_true", help="print every weapon mount (name, quadrant, weapon type, position) and the groups usable with --clone, then exit")
     g_slot.add_argument("--munition-slots", type=int, help="make the prefab have this many munition slot actions (needed for the battle UI to show them). Mercury: 4")
     g_slot.add_argument("--fighter-slots", type=int, help="final FighterSlots value (as set in the level files) - adds launch buttons/bays. Mercury default is 3")
@@ -3699,6 +3735,8 @@ def main():
         if a.module_subsystem and a.clear_module_subsystems:
             raise ValueError("use either --module-subsystem or --clear-module-subsystems, not both")
         driver_entries = [msub.parse_spec(text) for text in a.module_subsystem]
+        reset_opts, trench_opts = trench_options(a) if not (a.list_mounts or a.inspect) else (None, None)
+        if reset_opts: reset_opts["donor"] = decrypted(find_bundle(a.reset_mounts, a.bundles))
         bay_spec = None
         if a.bay_layout and not (a.list_mounts or a.inspect):
             with open(a.bay_layout, encoding="utf-8") as source:
@@ -3768,6 +3806,19 @@ def main():
             turnaround_repair_actions=a.turnaround_repair_actions, mount_layout=mount_layout,
             flak=flak_changes,
         )
+        if reset_opts or trench_opts:
+            from deadlock_tools import trench
+            if reset_opts:
+                result = trench.reset_mounts(tmp, reset_opts["donor"], tmp, selector=reset_opts["selector"], encrypt=False,
+                                             parts=reset_opts["parts"], remove_extra=reset_opts["remove_extra"])
+                for line in result["log"]: print("reset mounts: " + line)
+            if trench_opts:
+                result = trench.trench_layout(tmp, tmp, encrypt=False, **trench_opts)
+                for line in result["log"]: print("trench layout: " + line)
+                for row in result["rows"]:
+                    print("trench layout: %s (z %.2f): %s" % (row["name"], row["z"], ", ".join(row["turrets"])))
+                print("trench layout: closest pair %.2f, nearest other turret %.2f, largest distance to the hull %.2f" % (
+                    result["closest"], result["closest_other"], result["max_off_surface"]))
         if a.realign_bays and not (a.list_mounts or a.inspect):
             from deadlock_tools import bays as bay_mod
             rows, notes = bay_mod.realign_spec(bay_mod.read_layout(tmp))
@@ -3793,14 +3844,16 @@ def main():
             drivers = msub.read(a.src)["entries"]
             print("module subsystem drivers: %s" % (len(drivers) or "none (stock subsystems)"))
             for entry in drivers: print("  " + msub.describe(entry))
-        elif (driver_entries or a.clear_module_subsystems) and not a.list_mounts:
-            drivers = msub.apply(tmp, tmp, driver_entries)["entries"]
-            print("module subsystem drivers: %d entr%s" % (len(drivers), "y" if len(drivers) == 1 else "ies") if drivers else "module subsystem drivers removed")
-            for entry in drivers: print("  " + msub.describe(entry))
-        elif (modifier_entries or a.clear_subsystem_modifiers) and not a.list_mounts:
-            entries = sm.apply(tmp, tmp, modifier_entries)["entries"]
-            print("subsystem crew modifiers: %d entr%s" % (len(entries), "y" if len(entries) == 1 else "ies") if entries else "subsystem crew modifiers removed")
-            for entry in entries: print("  " + sm.describe(entry))
+        elif not a.list_mounts:
+            # module subsystem drivers and crew modifiers are separate components: one save may change both
+            if driver_entries or a.clear_module_subsystems:
+                drivers = msub.apply(tmp, tmp, driver_entries)["entries"]
+                print("module subsystem drivers: %d entr%s" % (len(drivers), "y" if len(drivers) == 1 else "ies") if drivers else "module subsystem drivers removed")
+                for entry in drivers: print("  " + msub.describe(entry))
+            if modifier_entries or a.clear_subsystem_modifiers:
+                entries = sm.apply(tmp, tmp, modifier_entries)["entries"]
+                print("subsystem crew modifiers: %d entr%s" % (len(entries), "y" if len(entries) == 1 else "ies") if entries else "subsystem crew modifiers removed")
+                for entry in entries: print("  " + sm.describe(entry))
     except ValueError as error:
         raise SystemExit(str(error)) from None
     if a.list_mounts or a.inspect: return

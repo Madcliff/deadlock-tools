@@ -1662,7 +1662,7 @@ class Project:
             if g.title in ("positional arguments", "options"): continue
             for a in g._group_actions:
                 if not a.option_strings or a.dest in ("help", "out", "bundles", "inspect", "bay_layout", "list_bays", "realign_bays") or a.help == argparse.SUPPRESS: continue   # bays: Weapon layout view
-                donor_choice = a.dest == "stealth" or a.dest.removesuffix("_donor") in wmod.SUPPORT_DONOR_BUNDLES and a.dest.endswith("_donor")
+                donor_choice = a.dest in ("stealth", "reset_mounts") or a.dest.removesuffix("_donor") in wmod.SUPPORT_DONOR_BUNDLES and a.dest.endswith("_donor")
                 choices = self.bundle_files() if donor_choice else (list(a.choices) if a.choices else None)
                 kind = "choice" if donor_choice else "bool" if isinstance(a, argparse._StoreTrueAction) else "choice" if a.choices else "list" if isinstance(a, argparse._AppendAction) else "text"
                 out.append({"group": g.title, "ability": ability_group.get(a.dest), "dest": a.dest, "flag": a.option_strings[-1], "kind": kind, "help": (a.help or "").replace("%%", "%"), "choices": choices,
@@ -4148,6 +4148,9 @@ function loadBundleTools(bundle,bundleOptions,initialFile=''){
   }else if(group==='Custom ship modules'){
     sections.append(el('div',{class:'card'},el('h3',{},group),
       el('p',{class:'hint'},'Choose modules to add when you save. To change the settings for installed modules, open Abilities → Installed abilities.'),grid));
+  }else if(group==='Weapons - trench layout and mount reset'){
+    sections.append(el('div',{class:'card'},el('h3',{},'Trench layout and mount reset'),
+      el('p',{class:'hint'},'Both run when you save the ship, after the Weapons card and the Weapon layout view edits. Reset mounts puts turrets back to a donor bundle first (for example the vanilla ship this one was copied from); Trench layout then lays the chosen turrets out in mirrored rows along the mouth trench of a Mercury-type bow. Use Reload in the Weapon layout view after saving to see the result.'),grid));
   }else{
     sections.append(el('div',{class:'card'},el('h3',{},group==='Output'?'Bundle output':group),grid));
   }
