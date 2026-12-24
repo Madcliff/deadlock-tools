@@ -1022,7 +1022,7 @@ class Project:
             except ValueError:
                 continue
         return {"composers": fleets.read(self.S, levels), "known": known, "loadouts": loadouts, "maxShips": fleets.MAX_SHIPS,
-                "difficulties": fleets.difficulty_names(self.S), "dlc": fleets.dlc_names(self.S)}
+                "difficulties": fleets.difficulty_names(self.S), "dlc": fleets.dlc_names(self.S), "tags": fleets.tag_names(self.S)}
 
     def save_enemy_fleets(self, body):
         from deadlock_tools import fleets
@@ -5163,7 +5163,8 @@ async function loadFleets(message,open){
  const sets=c=>edits[c.name]?.sets||c.sets;
  const points=ships=>ships.reduce((n,s)=>n+(known.ships[s.ship]?.points||0),0);
  const summary=ships=>{const n={};for(const s of ships){const k=known.ships[s.ship]?.name||'#'+s.ship;n[k]=(n[k]||0)+1}return Object.entries(n).map(([k,v])=>v+' '+k).join(', ')};
- const dirty=()=>data.composers.reduce((n,c)=>n+Object.keys(edits[c.name]?.fleets||{}).length+(edits[c.name]?.sets?1:0)+(edits[c.name]?.difficulty?1:0),0);
+ const dirty=()=>data.composers.reduce((n,c)=>n+Object.keys(edits[c.name]?.fleets||{}).filter(k=>!newFleets(c).includes(k)).length+newFleets(c).length+removedFleets(c).length+(edits[c.name]?.sets?1:0)+(edits[c.name]?.difficulty?1:0),0);
+ const newFleets=c=>edits[c.name]?.added||[],removedFleets=c=>edits[c.name]?.remove||[];
  let chosen=open?.fleet||null;
  function change(name,values){const c=composer(),e=slot().fleets,next={...(e[name]||{}),...values};
   for(const k in next)if(same(next[k],c.fleets[name][k]))delete next[k];
@@ -5175,8 +5176,26 @@ async function loadFleets(message,open){
    if(use.value==='campaign'&&!inSets.has(n)||use.value==='survival'&&!f.survival||use.value==='skirmish'&&!f.skirmish)return false;
    return !text||(n+' '+summary(f.ships)).toLowerCase().includes(text)}).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
   list.replaceChildren(el('p',{class:'hint'},names.length+' of '+Object.keys(c.fleets).length+' fleets'),...names.map(n=>{const f=current(c,n);
-   return el('button',{class:'sec',style:'display:block;width:100%;text-align:left;margin:0 0 4px;white-space:normal'+(n===chosen?';border-color:var(--accent)':''),onclick:()=>{chosen=n;drawList();drawEditor()}},
-    el('strong',{},n+(edits[c.name]?.fleets[n]?' •':'')),el('br'),el('span',{class:'hint'},points(f.ships)+' points: '+summary(f.ships)))}));
+   return el('button',{class:'sec','data-chosen':n===chosen?'1':null,style:'display:block;width:100%;text-align:left;margin:0 0 4px;white-space:normal'+(n===chosen?';border-color:var(--accent)':''),onclick:()=>{chosen=n;drawList();drawEditor()}},
+    el('strong',{},n+(edits[c.name]?.fleets[n]||newFleets(c).includes(n)?' •':'')),newFleets(c).includes(n)?el('span',{class:'hint'},' new'):c.own.includes(n)?el('span',{class:'hint'},' created by you'):'',el('br'),el('span',{class:'hint'},points(f.ships)+' points: '+summary(f.ships)))}));
+ }
+ // a new fleet joins the loaded fleets right away; saving sends it as new, with later changes merged in
+ function create(like){
+  const c=composer(),name=newName.value.trim();
+  const problem=!name?'Type a name for the new fleet first.':/[\/,]/.test(name)?'A fleet name can’t have / or a comma.':Object.keys(c.fleets).concat(removedFleets(c)).some(n=>n.toLowerCase()===name.toLowerCase())?'There already is a fleet called '+name+'.':like&&!c.fleets[like]?'Choose a fleet to copy first.':'';
+  if(problem){newStatus.className='msg-bad';newStatus.textContent=problem;newName.focus();return}
+  const unused={skirmish:false,survival:false,wave:0,reinforcement:false,disadvantaged:false},first=byName(known.ships).find(([id,x])=>data.loadouts[id]&&!x.craft&&x.faction===1);
+  c.fleets[name]=like?{...copy(current(c,like)),...unused}:{ships:[copy(data.loadouts[first[0]])],suffix:'',tag:0,dlc:[],...unused};
+  (slot().added??=[]).push(name);chosen=name;newName.value='';newStatus.className='hint';newStatus.textContent='';
+  use.value='';search.value='';refresh();drawEditor();drawSets();list.querySelector('[data-chosen]')?.scrollIntoView({block:'nearest'});
+ }
+ function removeFleet(name){
+  const c=composer(),rows=copy(sets(c)),only=rows.find(s=>s.fleets.length===1&&s.fleets[0]===name);
+  if(only){status.className='msg-bad';status.textContent=name+' is the only fleet of set '+only.name+'. Add another fleet to that set first.';return}
+  for(const s of rows)s.fleets=s.fleets.filter(n=>n!==name);
+  const e=slot();if(same(rows,c.sets))delete e.sets;else e.sets=rows;
+  if(newFleets(c).includes(name))e.added=e.added.filter(n=>n!==name);else(e.remove??=[]).push(name);
+  delete e.fleets[name];delete c.fleets[name];chosen=null;refresh();drawEditor();drawSets();
  }
  function choice(table,value,ship,utility,set){
   const info=known.ships[ship],items=byName(known[table]),fits=x=>x.faction===info.faction&&!x.excluded.includes(ship);
@@ -5201,11 +5220,17 @@ async function loadFleets(message,open){
   const adder=shipSelect(null,'Ship to add'),flag=(key,text)=>{const box_=el('input',{type:'checkbox',checked:f[key]});box_.onchange=()=>{change(name,{[key]:box_.checked});drawEditor()};return el('label',{},box_,' '+text)};
   const wave=el('input',{type:'number',min:0,max:999,step:1,value:f.wave,style:'width:5em','aria-label':'Survival wave'});wave.onchange=()=>{if(wave.value!==''&&wave.checkValidity())change(name,{wave:Number(wave.value)})};
   const dlc=el('div',{class:'row'},...Object.entries(data.dlc).filter(([id])=>Number(id)>=0).map(([id,text])=>{const b=el('input',{type:'checkbox',checked:f.dlc.includes(Number(id))});b.onchange=()=>{const now=current(c,name).dlc.filter(x=>x!==Number(id));if(b.checked)now.push(Number(id));change(name,{dlc:now.sort((x,y)=>x-y)})};return el('label',{},b,' '+text)}));
-  const sets_=sets(c).filter(s=>s.fleets.includes(name));
+  const sets_=sets(c).filter(s=>s.fleets.includes(name)),own=c.own.includes(name)||newFleets(c).includes(name);
+  const suffix=el('input',{value:f.suffix,maxLength:40,style:'width:9em','aria-label':'Skirmish menu name ending'});suffix.onchange=()=>{change(name,{suffix:suffix.value.trim()});drawEditor()};
+  const tag=el('select',{'aria-label':'Fleet type'},...Object.entries(data.tags).map(([id,text])=>el('option',{value:id,selected:Number(id)===f.tag},text)));tag.onchange=()=>change(name,{tag:Number(tag.value)});
+  const toSet=el('select',{'aria-label':'Add this fleet to a campaign fleet set'},el('option',{value:''},'Add to campaign fleet set…'),...sets(c).map((s,i)=>s.fleets.includes(name)?'':el('option',{value:i},(i+1)+'. '+s.name+' (from '+s.points+' points)')));
+  toSet.onchange=()=>{const rows=copy(sets(c));rows[Number(toSet.value)].fleets.push(name);if(same(rows,c.sets))delete slot().sets;else slot().sets=rows;refresh();drawEditor();drawSets()};
   editor.replaceChildren(el('div',{class:'card'},el('h3',{},name),el('p',{class:'hint'},points(f.ships)+' fleet points in hulls, '+f.ships.length+' ships. '+(sets_.length?'Used by '+sets_.length+' campaign fleet set'+(sets_.length>1?'s':'')+'.':'Not in a campaign fleet set.')),
+   !sets_.length&&!f.survival&&!f.skirmish&&own?el('p',{class:'msg-bad'},'This fleet will not appear yet. Add it to a campaign fleet set, or tick survival or skirmish below.'):'',
    el('table',{class:'alloc'},el('thead',{},el('tr',{},...['','Ship (points)','Squadrons','Munitions',''].map(h=>el('th',{style:'text-align:left;font-weight:normal'},h)))),el('tbody',{},...rows)),
-   el('div',{class:'row'},adder,el('button',{class:'sec',disabled:ships.length>=data.maxShips,onclick:()=>{ships.push(copy(data.loadouts[adder.value]));put()}},'Add ship'),el('button',{class:'sec',disabled:!edits[c.name]?.fleets[name],onclick:()=>{delete slot().fleets[name];refresh();drawEditor()}},'Undo this fleet')),
-   el('div',{class:'row'},flag('survival','Used in survival'),el('label',{},'Wave ',wave),flag('reinforcement','Arrives as reinforcements'),flag('disadvantaged','Can also spawn at a disadvantage'),flag('skirmish','Offered as a skirmish opponent')),
+   el('div',{class:'row'},adder,el('button',{class:'sec',disabled:ships.length>=data.maxShips,onclick:()=>{ships.push(copy(data.loadouts[adder.value]));put()}},'Add ship'),el('button',{class:'sec',disabled:!edits[c.name]?.fleets[name],onclick:()=>{delete slot().fleets[name];refresh();drawEditor()}},'Undo this fleet'),own?el('button',{class:'sec',onclick:()=>removeFleet(name)},'Remove fleet'):''),
+   el('div',{class:'row'},toSet,el('label',{title:'In the second campaign, a resource mission asks for one of these types and prefers fleets of its set that have it. The first campaign ignores it.'},'Fleet type (second campaign) ',tag)),
+   el('div',{class:'row'},flag('survival','Used in survival'),el('label',{},'Wave ',wave),flag('reinforcement','Arrives as reinforcements'),flag('disadvantaged','Can also spawn at a disadvantage'),flag('skirmish','Offered as a skirmish opponent'),el('label',{title:'The skirmish menu shows the first ship’s name followed by this text.'},'Skirmish name: '+(known.ships[f.ships[0]?.ship]?.name||'first ship')+' ',suffix)),
    el('details',{},el('summary',{},'Needs DLC'),el('p',{class:'hint'},'The fleet is only used when the player owns every ticked DLC.'),dlc)));
  }
  const swapFrom=shipSelect(null,'Replace this ship'),swapTo=shipSelect(null,'With this ship'),every=el('input',{type:'number',min:1,max:99,step:1,value:1,style:'width:4em','aria-label':'Every how many'});
@@ -5232,17 +5257,21 @@ async function loadFleets(message,open){
    return el('tr',{},el('td',{},data.difficulties[d.difficulty]),el('td',{},num('multiplier','Fleet point multiplier',0.01,100,'any')),el('td',{},num('additional','Additional fleets',0,100,1)),el('td',{},num('cap','Fleet cap',0,100,1)),el('td',{},free))}))));
  }
  const save=el('button',{class:'pri',disabled:true,onclick:async()=>{save.disabled=true;status.className='hint';status.textContent='Saving…';
-  const body=Object.fromEntries(Object.entries(edits).filter(([,e])=>Object.keys(e.fleets).length||e.sets||e.difficulty));
+  const body=Object.fromEntries(Object.entries(edits).filter(([,e])=>Object.keys(e.fleets).length||e.added?.length||e.remove?.length||e.sets||e.difficulty).map(([key,e])=>{
+   const c=data.composers.find(x=>x.name===key),added=e.added||[];
+   return [key,{fleets:Object.fromEntries(Object.entries(e.fleets).filter(([n])=>!added.includes(n))),new:Object.fromEntries(added.map(n=>[n,current(c,n)])),remove:e.remove,sets:e.sets,difficulty:e.difficulty}]}));
   try{const r=await api('/api/fleets/save',{edits:body,fresh:$('#fresh').checked});originalsUsed();await loadFleets('Saved. '+r.log.slice(0,8).join(' | ')+(r.log.length>8?' | and '+(r.log.length-8)+' more':'')+(r.backup?' (backup: '+r.backup+')':''),{composer:camp.value,fleet:chosen})}
   catch(e){status.className='msg-bad';status.textContent=e.message;save.disabled=false}}},'Save enemy fleets');
  const discard=el('button',{class:'sec',disabled:true,onclick:()=>loadFleets('',{composer:camp.value,fleet:chosen})},'Discard changes');
+ const newName=el('input',{placeholder:'Name of a new fleet',maxLength:60,'aria-label':'Name of a new fleet'}),newStatus=el('span',{class:'hint','aria-live':'polite'});
+ const creator=el('div',{class:'row'},newName,el('button',{class:'sec',onclick:()=>create(chosen||'-')},'Copy chosen fleet'),el('button',{class:'sec',onclick:()=>create()},'New fleet'),newStatus);
  const redraw=()=>{drawList();drawEditor();drawSets();drawDifficulty()};
  camp.onchange=redraw;use.onchange=drawList;search.oninput=drawList;redraw();
  const differs=data.composers.filter(c=>c.differs.length).map(c=>c.differs.join(', '));
  box.replaceChildren(balanceViews(0),
   el('p',{class:'hint'},'The ships, squadrons and munitions computer fleets bring. A ship you added to the game only appears on the enemy side once it is in one of these fleets. Campaigns use the fleet sets below; survival and skirmish pick fleets by the tick boxes. In a running campaign, fleets already on the map stay as they are and are only topped up from the edited lists.'),
   differs.length?el('p',{class:'msg-bad'},'These level files hold different fleets than the first one: '+differs.join('; ')+'. The values shown come from the first file; a change is written to all.'):'',
-  el('div',{class:'row'},camp,use,search),el('div',{class:'row'},el('label',{},'Replace ',swapFrom),el('label',{},'with ',swapTo),el('label',{},'one in every ',every),swap),
+  el('div',{class:'row'},camp,use,search),creator,el('div',{class:'row'},el('label',{},'Replace ',swapFrom),el('label',{},'with ',swapTo),el('label',{},'one in every ',every),swap),
   el('div',{class:'row'},save,discard,status),
   el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor),
   el('div',{class:'card'},el('h3',{},'Campaign fleet sets'),el('p',{class:'hint'},'When the campaign needs an enemy fleet, it takes the sets the story has reached whose fleet points are within your largest fleet, keeps the ones with the highest points (then the latest mission), and picks one of their fleets at random. Sets can be added but not removed, because saved campaigns refer to them by position.'),setsBox),

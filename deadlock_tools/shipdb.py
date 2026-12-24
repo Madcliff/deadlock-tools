@@ -1494,7 +1494,7 @@ def commanders_cmd(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["list", "vet", "show", "set", "setvet", "setxp", "copyvet", "fleeticons", "fleeticon", "munitions", "setmunition", "blueprints", "addblueprint", "addvet", "removevet", "fleetinfo", "setfleetinfo", "skirmishinfo", "setskirmishinfo", "commanders", "setcommanders", "fixspecs", "squadrons", "setsquadron", "allocations", "setallocation", "squadronabilities", "setsquadronability", "addsquadron", "setsquadronbays", "squadronmunitions", "setsquadronmunitions", "squadronresearch", "setsquadronresearch", "addmunition", "jamming", "setjamming", "munitionstats", "setmunitionstats", "enemyfleets", "setenemyfleet", "swapenemyship", "setenemyset", "setenemydifficulty", "campaignbalance", "setcampaignbalance", "battlerules", "setbattlerules"])
+    ap.add_argument("cmd", choices=["list", "vet", "show", "set", "setvet", "setxp", "copyvet", "fleeticons", "fleeticon", "munitions", "setmunition", "blueprints", "addblueprint", "addvet", "removevet", "fleetinfo", "setfleetinfo", "skirmishinfo", "setskirmishinfo", "commanders", "setcommanders", "fixspecs", "squadrons", "setsquadron", "allocations", "setallocation", "squadronabilities", "setsquadronability", "addsquadron", "setsquadronbays", "squadronmunitions", "setsquadronmunitions", "squadronresearch", "setsquadronresearch", "addmunition", "jamming", "setjamming", "munitionstats", "setmunitionstats", "enemyfleets", "setenemyfleet", "newenemyfleet", "removeenemyfleet", "swapenemyship", "setenemyset", "setenemydifficulty", "campaignbalance", "setcampaignbalance", "battlerules", "setbattlerules"])
     ap.prog = "deadlock shipdb"
     ap.add_argument("args", nargs="*", help="the command's own arguments (ship name, field, value ...)")
     config.add_path_args(ap, "levels", "dll", "out")
@@ -1545,7 +1545,7 @@ def main():
     if a.cmd in ("jamming", "setjamming"):
         from deadlock_tools import jamming
         jamming.cli(a); return
-    if a.cmd in ("enemyfleets", "setenemyfleet", "swapenemyship", "setenemyset", "setenemydifficulty"):
+    if a.cmd in ("enemyfleets", "setenemyfleet", "newenemyfleet", "removeenemyfleet", "swapenemyship", "setenemyset", "setenemydifficulty"):
         from deadlock_tools import fleets
         fleets.cli(a); return
     if a.cmd in ("campaignbalance", "setcampaignbalance", "battlerules", "setbattlerules"):
