@@ -1,22 +1,24 @@
 using BlackLab.Foundation;
+using FullSerializer;
 using UnityEngine;
 
 /// <summary>Adds damage-depletable armour to each of this ship's six facings.</summary>
+[fsObject(MemberSerialization = fsMemberSerialization.OptIn)]
 public sealed class CustomInstantPlatingModule : EventReceiverBehaviour, GFHJMNJPKPC, FNHOFNEHIPA
 {
-    [SerializeField] public float portPlating = 200f;
-    [SerializeField] public float starboardPlating = 200f;
-    [SerializeField] public float forePlating = 200f;
-    [SerializeField] public float aftPlating = 200f;
-    [SerializeField] public float dorsalPlating = 200f;
-    [SerializeField] public float ventralPlating = 200f;
+    [SerializeField, fsIgnore] public float portPlating = 200f;
+    [SerializeField, fsIgnore] public float starboardPlating = 200f;
+    [SerializeField, fsIgnore] public float forePlating = 200f;
+    [SerializeField, fsIgnore] public float aftPlating = 200f;
+    [SerializeField, fsIgnore] public float dorsalPlating = 200f;
+    [SerializeField, fsIgnore] public float ventralPlating = 200f;
 
-    [SerializeField] public int cooldownTurns = 1;
-    [SerializeField] public int activationDelayTicks = 0;
+    [SerializeField, fsIgnore] public int cooldownTurns = 1;
+    [SerializeField, fsIgnore] public int activationDelayTicks = 0;
 
-    private int lastAppliedRound = int.MinValue;
-    private bool waitingForStartSimulation;
-    private int activationTicksLeft;
+    [fsProperty] private int lastAppliedRound = int.MinValue;
+    [fsProperty] private bool waitingForStartSimulation;
+    [fsProperty] private int activationTicksLeft;
     private bool tickSubscribed;
     private TickEventProxy tickEvents;
     private StartEndSimulationEventProxy simulationEvents;
@@ -31,6 +33,13 @@ public sealed class CustomInstantPlatingModule : EventReceiverBehaviour, GFHJMNJ
             IDIKLNMNBIC.Subscribe(HMFMLKKCBDN.StartSimulation, this);
         simulationEvents = RefMan.GetBehaviour<StartEndSimulationEventProxy>(false, false, false);
         if (simulationEvents != null) simulationEvents.Subscribe(this);
+    }
+
+    /// <summary>A battle loaded from a save continues an activation delay that was still running.</summary>
+    public override void OnResumeMission()
+    {
+        base.OnResumeMission();
+        if (activationTicksLeft > 0 && !SubscribeTicks()) activationTicksLeft = 0;
     }
 
     public int TurnsUntilReady(int round)

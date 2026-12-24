@@ -7,13 +7,33 @@ Everything is also available as a browser GUI. Uses Python and the standard libr
 
 Select a ship to edit its database values and bundle settings on the same page, or use **Load bundle…** to edit a bundle directly without loading a similarly named ship. **Compare with bundle…** shows the editable prefab settings and installed abilities side by side. **Save ship** writes the level record, bundle and weapon layout together. The **Level data ↔ bundle** table flags values the two files must share (hull, armour, slot counts) and fixes them with one click. Every tab and control is listed in [docs/gui-map.md](docs/gui-map.md).
 
-Saving a bundle containing custom modules or turnaround repair actions also rebuilds the matching custom-module DLL and indexed repair shortcut assets into the work tree. The combined update starts from a clean DLL base kept in `work/.deadlock-tools/base/`; it backs up the replaced files to the backups folder (`work-backups/` beside the work folder by default, or the `backups` setting) and stages the DLL and any affected level assets, and does not install them into the game. A configured level-data folder with its matching `Managed/` references is required for this build.
+Saving a bundle containing custom modules or turnaround repair actions also rebuilds the matching custom-module DLL and indexed repair shortcut assets into the work tree. The combined update starts from a clean DLL base kept in `work/.deadlock-tools/base/`; it backs up the replaced files to the backups folder (`work-backups/` beside the work folder by default, or the `backups` setting) and stages the DLL and any affected level assets, and does not install them into the game. A configured level-data folder with its matching `Managed/` references is required for this build, and so are bash, Mono with its C# compiler (`mono`, `mcs`) and Mono.Cecil 0.11.1 at `/usr/lib/mono/gac/Mono.Cecil/0.11.1.0__0738eb9f132ed756/`. Without them, the bundle and level data are still saved, but not the DLL.
 
 The editor keeps changes in the configured work folder, mirroring `BSG_Data/`: level files at its root, ship bundles in `StreamingAssets/`, and the edited DLL in `Managed/`. A matching work copy takes priority over its configured source. Loading a bundle imports it into this tree.
 
 ## Standalone Windows build
 
-Download `DeadlockTools-Windows-x64.zip` from the [GitHub releases](https://github.com/Madcliff/deadlock-tools/releases). Extract it to a writable folder and double-click `DeadlockTools.exe`. It opens the editor in your default browser and keeps its console open while the editor is running. Settings and staged outputs live beside the executable. For CLI use, run `DeadlockTools.exe --help` from PowerShell. The same release also includes `deadlock.pyz`, the rebuilt combined editor for systems with Python installed.
+Download `DeadlockTools-Windows-x64.zip` from the [GitHub releases](https://github.com/Madcliff/deadlock-tools/releases). Extract it to a writable folder and double-click `DeadlockTools.exe`. It opens the editor in your default browser and keeps its console open while the editor is running. Settings and staged outputs live beside the executable. For CLI use, run `DeadlockTools.exe --help` from PowerShell.
+
+## Linux build
+
+Download `DeadlockTools-Linux-x64.tar.gz` from the same page (64-bit Intel/AMD, glibc 2.28 or newer). It has its own Python, so nothing needs installing to start the editor:
+
+```bash
+tar xf DeadlockTools-Linux-x64.tar.gz
+./DeadlockTools/DeadlockTools                            # opens the editor in your browser
+./DeadlockTools/DeadlockTools gui --install-launcher     # once: add it to the application menu
+```
+
+Settings and staged outputs live in that folder. For CLI use, run `./DeadlockTools/DeadlockTools --help`. Rebuilding the custom-module DLL also needs bash and Mono (see above).
+
+`deadlock.pyz` in the same release is the combined editor alone, for systems with Python installed. Its bundled UnityPy, used for UI layout and shortcut edits, needs Python 3.12 on 64-bit Linux.
+
+## Start with a click on Linux
+
+Use **Settings → Add to application menu** in the editor, or the `gui --install-launcher` command above (`python3 deadlock.pyz gui --install-launcher` for the `.pyz`).
+
+**Deadlock Tools** then appears in your application menu and opens the editor in your default browser. A clickable `Deadlock Tools.desktop` is also written beside the `.pyz`. Clicking again reopens the editor that is already running. It has no console window, so stop it with **Settings → Quit editor**. Run the command again if you move the `.pyz`.
 
 ## Quick start
 
@@ -31,7 +51,7 @@ Run any tool with `-h` for its full help. After `pip install -e .`, `deadlock <t
 
 ## Guides
 
-- [Unreleased changes](docs/release-notes-unreleased.md) lists the current working-tree additions; [release notes](docs/release-notes-0.7.0.md) cover the latest tagged release.
+- [Unreleased changes](docs/release-notes-unreleased.md) lists the current working-tree additions; [release notes](docs/release-notes-0.8.0.md) cover the latest tagged release.
 - [Editing and installing a mod](docs/workflows.md) covers the browser editor, file types, slot changes, DLL prompts, testing in game, and rollback.
 - [Command-line reference](docs/cli-reference.md) covers all command families, common flags, and examples.
 - [Technical findings](docs/technical-findings.md) records the DLL patches, bundle dependencies, carrier UI findings, and verification limits.
@@ -44,6 +64,8 @@ Run any tool with `-h` for its full help. After `pip install -e .`, `deadlock <t
 | `config` | show / save the paths every tool uses | `deadlock.json` |
 | `gui` | ship, bundle, DLL, and database editing in your browser (127.0.0.1 only) | configured work folder, mirroring `BSG_Data/` |
 | `shipdb` | ship stats, veterancy, XP, munitions, research/blueprints, fleet limits, fleet icons, commanders, squadron hull | `work/BSG_Data/` |
+| `missions` | story missions: enemy ships, map location, rewards; copy a mission | `work/BSG_Data/` |
+| `campaigns` | campaigns of your own: missions and their order, starting fleets, resources, rules | `work/BSG_Data/` |
 | `weapons` | edit a ship bundle: clone/resize turrets, slots, vanilla systems, custom modules, abilities, and configurable turnaround repair actions | `work/BSG_Data/StreamingAssets/` |
 | `dll` | patch `Assembly-CSharp.dll`: commander max rank, command-tree nodes, munition load, indexed repair-bay shortcuts; `check` / `revert` | `work/BSG_Data/Managed/` and `work/BSG_Data/` assets |
 | `ui fix-overflows` | size expanded ship slot lists and enable scrolling for the commander skills list, construction, research, and battle panels | `work/BSG_Data/` |
@@ -81,6 +103,7 @@ deadlock_tools/     the package (python -m deadlock_tools <tool>)
   shipdb.py  weapons.py  dll.py  bundle_xor.py  editor.py (gui)
 legacy/             old single-purpose scripts, superseded by the tools above (kept for reference)
 scripts/build_pyz.py  builds dist/deadlock.pyz, the whole toolkit as one file
+scripts/build_linux.py  builds the Linux download: deadlock.pyz with its own Python
 tests/              unit tests + byte-for-byte regression tests
 ```
 

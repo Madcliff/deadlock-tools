@@ -916,6 +916,13 @@ CUSTOM_MODULE_DEFINITIONS = {
                      "subsystemDamage": 8.0, "recoveryTicks": 240,
                      "disableSquadronTicks": 360, "fighterEvadeDebuffTicks": 360},
     },
+    "CustomMissileScreenModule": {
+        "label": "Directional Missile Screen",
+        "fields": (("width", "float"), ("height", "float"), ("offset", "float"),
+                   ("capacity", "int"), ("durationTurns", "int"), ("munitionType", "int")),
+        "defaults": {"width": 300.0, "height": 180.0, "offset": 150.0,
+                     "capacity": 8, "durationTurns": 1, "munitionType": -1},
+    },
     "CustomVortexCrushModule": {
         "label": "Vortex Crush",
         "fields": (("targetRange", "float"), ("radius", "float"), ("pullPerTick", "float"),
@@ -1285,6 +1292,11 @@ def apply_prefab_fields(prefab, changes, replaced):
             raise ValueError(f"{key} must be at least 1")
         if key == "CustomInstantPlatingModule.cooldownTurns" and not 1 <= value <= 999:
             raise ValueError("Instant Plating cooldown must be between 1 and 999 turns.")
+        if key.startswith("CustomMissileScreenModule."):
+            if name == "munitionType" and not -1 <= value <= 2147483647:
+                raise ValueError("Choose -1 for all eligible munitions or a nonnegative munition ID.")
+            if name != "munitionType" and value <= 0:
+                raise ValueError(f"{key} must be greater than 0")
         if name == "capacityMultiplier" and value <= 0:
             raise ValueError(f"{key} must be greater than 0")
         nonnegative = {"MaxHullPoints", "MaxCombatantStrength", "MaxDRADISRange", "MaxTurnRate", "missileCooldownTurns", "batteryMax", "maxAmmunition", "marinesPerRaptor",
@@ -2834,12 +2846,16 @@ def double_weapons(src, dst, offset=(1.5, 0.0, 0.0), copies=0, munition_slots=No
                 replaced[action.pid] = F.write(action, fields)
                 comp_add.setdefault(menu, []).append(action.pid)
                 print(f"moved Targeted EMP into Abilities (radial position {position})")
-    if "CustomVortexCrushModule" in custom_modules:
-        action_name = "CustomVortexCrushAction"
+    for module_name, action_name in (
+        ("CustomVortexCrushModule", "CustomVortexCrushAction"),
+        ("CustomMissileScreenModule", "CustomMissileScreenAction"),
+    ):
+        if module_name not in custom_modules:
+            continue
         actions = [obj for obj in F.objs if obj.classid == 114 and
                    custom_scripts.get(val(obj.pid).get("m_Script", {}).get("m_PathID")) == action_name]
         if len(actions) > 1:
-            raise ValueError("The ship has multiple Vortex Crush buttons.")
+            raise ValueError(f"The ship has multiple {CUSTOM_MODULE_DEFINITIONS[module_name]['label']} buttons.")
         if not actions:
             menu, position = alloc_action_pos(7, submenu_if_full=True)
             action_type = {"fields": (("radialMenuPosition", "int"), ("hideInMenu", "bool")),
@@ -3600,6 +3616,8 @@ LIMITS
     g_custom.add_argument("--custom-drone-resupply", action="store_true", help="add passive resupply for Deploy Plating and optional Hull and Armour Repair Drones; requires the custom-module DLL")
     g_custom.add_argument("--custom-magazine-capacity", action="store_true", help="add the standalone magazine capacity multiplier module; requires the custom-module DLL")
     g_custom.add_argument("--custom-emp-pulse", action="store_true", help="add Experimental EMP: queue a start-of-turn pulse that disrupts enemy ships/fighters, jams fighters with the native evade penalty, and destroys enemy missiles; range, delay, cooldown, stun and jam duration are configurable; requires the custom-module DLL")
+    g_custom.add_argument("--custom-missile-screen", action="store_true",
+                          help="add a directional missile screen with finite interception capacity")
     g_custom.add_argument("--custom-vortex-crush", action="store_true", help="add Vortex Crush, a point-targeted pull during turn movement with optional friendly fire")
     g_custom.add_argument("--custom-targeted-emp", action="store_true", help="add Targeted EMP: each per-turn charge selects one PCM 3D point; all queued enemy-only bursts fire at turn start; charge count, target range, blast size, delay, burst spacing, fighter stun and evade-jam durations are configurable; requires the custom-module DLL")
     g_custom.add_argument("--subsystem-modifier", action="append", default=[], metavar="STAT:SOURCE:MIN:MAX", help="replace the ship's subsystem crew modifiers with these entries (repeatable): crew STAT (number or name, e.g. 102 or squadron_repair) gets a bonus from SOURCE subsystem's health (0-6 or name; empty = the stat's own subsystem), MIN at 0 health to MAX at full health, in veterancy BonusAmount units (0.25 = +25%% for percent stats). See docs/game/subsystems.md; requires the custom-module DLL")
@@ -3765,6 +3783,7 @@ def main():
                 ("CustomEmpPulseModule", a.custom_emp_pulse),
                 ("CustomTargetedEmpModule", a.custom_targeted_emp),
                 ("CustomVortexCrushModule", a.custom_vortex_crush),
+                ("CustomMissileScreenModule", a.custom_missile_screen),
             ) if enabled],
             hull_follow=not a.no_hull_follow, min_gap=a.min_gap,
             mini_jump={"delay": a.jump_delay, "duration": a.jump_duration,

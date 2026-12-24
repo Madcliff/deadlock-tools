@@ -148,3 +148,6 @@ and writes only the requested candidate output.
   game's `Managed/mscorlib.dll`, `System.dll` and `System.Core.dll`, so a call that would be missing in game is a
   build error. Before 0.6.1, `string.Split(char, StringSplitOptions)` compiled and threw `MissingMethodException`
   in game.
+
+Modules with state that outlasts a turn are marked for the game's battle save (`[fsObject]`, `[fsProperty]`, and
+`[fsIgnore]` on settings). See [docs/game/battle-saves.md](../docs/game/battle-saves.md) before adding such a field.

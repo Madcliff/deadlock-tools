@@ -1,26 +1,28 @@
 using System.Collections.Generic;
 using System.Reflection;
 using BlackLab.Foundation;
+using FullSerializer;
 using UnityEngine;
 
 /// <summary>Enemy-only EMP blast for hostile ship systems, fighters, and missiles.</summary>
+[fsObject(MemberSerialization = fsMemberSerialization.OptIn)]
 public class CustomEmpPulseModule : EventReceiverBehaviour, GFHJMNJPKPC, FNHOFNEHIPA
 {
-    [SerializeField] public float range = 1000f;
-    [SerializeField] public int cooldownTurns = 1;
-    [SerializeField] public int detonationDelayTicks = 0;
-    [SerializeField] public float subsystemDamage = 8f;
-    [SerializeField] public int recoveryTicks = 240;
-    [SerializeField] public int disableSquadronTicks = 360;
-    [SerializeField] public int fighterEvadeDebuffTicks = 360;
+    [SerializeField, fsIgnore] public float range = 1000f;
+    [SerializeField, fsIgnore] public int cooldownTurns = 1;
+    [SerializeField, fsIgnore] public int detonationDelayTicks = 0;
+    [SerializeField, fsIgnore] public float subsystemDamage = 8f;
+    [SerializeField, fsIgnore] public int recoveryTicks = 240;
+    [SerializeField, fsIgnore] public int disableSquadronTicks = 360;
+    [SerializeField, fsIgnore] public int fighterEvadeDebuffTicks = 360;
 
-    protected int lastUsedRound = int.MinValue;
+    [fsProperty] protected int lastUsedRound = int.MinValue;
     protected int lastPulseMissilesDestroyed;
     protected int lastPulseFightersStunned;
     protected int lastPulseFightersJammed;
-    private int squadronTicksLeft;
-    private int detonationTicksLeft;
-    private bool awaitingStartSimulation;
+    [fsProperty] private int squadronTicksLeft;
+    [fsProperty] private int detonationTicksLeft;
+    [fsProperty] private bool awaitingStartSimulation;
     private bool tickSubscribed;
     private ShipInfo pendingSource;
     private BattleManager pendingBattle;
@@ -28,6 +30,10 @@ public class CustomEmpPulseModule : EventReceiverBehaviour, GFHJMNJPKPC, FNHOFNE
     private StartEndSimulationEventProxy simulationEvents;
     private readonly List<FighterSquadron> stunnedSquadrons = new List<FighterSquadron>();
     private readonly Dictionary<ShipInfo, int> jammedFighters = new Dictionary<ShipInfo, int>();
+    // Save form of the two collections above: the ids of the affected craft, and each jammed fighter's remaining ticks.
+    [fsProperty] private List<uint> savedStunned;
+    [fsProperty] private List<uint> savedJammed;
+    [fsProperty] private List<int> savedJammedTicks;
     private static FieldInfo activeMissilesField;
     private static bool activeMissilesFieldChecked;
     private static FieldInfo battleShipsField;
@@ -41,6 +47,56 @@ public class CustomEmpPulseModule : EventReceiverBehaviour, GFHJMNJPKPC, FNHOFNE
             IDIKLNMNBIC.Subscribe(HMFMLKKCBDN.StartSimulation, this);
         simulationEvents = RefMan.GetBehaviour<StartEndSimulationEventProxy>(false, false, false);
         if (simulationEvents != null) simulationEvents.Subscribe(this);
+    }
+
+    public override void PrepareSaveData()
+    {
+        base.PrepareSaveData();
+        savedStunned = new List<uint>();
+        savedJammed = new List<uint>();
+        savedJammedTicks = new List<int>();
+        foreach (FighterSquadron squadron in stunnedSquadrons)
+            if (squadron != null) savedStunned.Add(IdOf(squadron));
+        foreach (var entry in jammedFighters)
+        {
+            if (entry.Key == null) continue;
+            savedJammed.Add(IdOf(entry.Key));
+            savedJammedTicks.Add(entry.Value);
+        }
+    }
+
+    /// <summary>
+    /// The game saves a craft's stunned and jammed flags itself, so a loaded battle has to go on counting down to the
+    /// moment this module clears them again. Runs after every saved object is back and has its id.
+    /// </summary>
+    public override void OnResumeMission()
+    {
+        base.OnResumeMission();
+        if (awaitingStartSimulation || detonationTicksLeft > 0)
+        {
+            pendingSource = GetComponent<ShipInfo>();
+            pendingBattle = RefMan.GetBehaviour<BattleManager>(false, false, false);
+        }
+        stunnedSquadrons.Clear();
+        jammedFighters.Clear();
+        for (int index = 0; savedStunned != null && index < savedStunned.Count; index++)
+        {
+            var squadron = UniqueId.GetComponent<FighterSquadron>(savedStunned[index]);
+            if (squadron != null) stunnedSquadrons.Add(squadron);
+        }
+        for (int index = 0; savedJammed != null && savedJammedTicks != null &&
+             index < savedJammed.Count && index < savedJammedTicks.Count; index++)
+        {
+            var fighter = UniqueId.GetComponent<ShipInfo>(savedJammed[index]);
+            if (fighter != null) jammedFighters[fighter] = savedJammedTicks[index];
+        }
+        if (detonationTicksLeft > 0 || stunnedSquadrons.Count > 0 || jammedFighters.Count > 0) SubscribeTicks();
+    }
+
+    private static uint IdOf(Component craft)
+    {
+        var id = craft.GetComponent<UniqueId>();
+        return id == null ? UniqueId.None : id.LEBMJAKMGNI;
     }
 
     public int TurnsUntilReady(int round)

@@ -1,18 +1,20 @@
 using System.Reflection;
 using BlackLab.Foundation;
+using FullSerializer;
 using UnityEngine;
 
 /// <summary>Passively restores Deploy Plating and opted-in repair drone reserves.</summary>
+[fsObject(MemberSerialization = fsMemberSerialization.OptIn)]
 public sealed class CustomDroneResupplyModule : EventReceiverBehaviour
 {
-    [SerializeField] public float basePlatingPerTick = 1f;
-    [SerializeField] public float modifierRate = 1.0f;
-    [SerializeField] public int modifierField = (int)FEDNAJLFKEF.MunitionResupplyRate;
+    [SerializeField, fsIgnore] public float basePlatingPerTick = 1f;
+    [SerializeField, fsIgnore] public float modifierRate = 1.0f;
+    [SerializeField, fsIgnore] public int modifierField = (int)FEDNAJLFKEF.MunitionResupplyRate;
 
-    [SerializeField] public bool resupplyHullRepairDrones;
-    [SerializeField] public bool resupplyArmourRepairDrones;
-    [SerializeField] public float armourDronesPerTick = 0.05f;
-    [SerializeField] public float hullDronesPerTick = -1f;
+    [SerializeField, fsIgnore] public bool resupplyHullRepairDrones;
+    [SerializeField, fsIgnore] public bool resupplyArmourRepairDrones;
+    [SerializeField, fsIgnore] public float armourDronesPerTick = 0.05f;
+    [SerializeField, fsIgnore] public float hullDronesPerTick = -1f;
 
     private static readonly FieldInfo RepairStock = typeof(HullRepairModule).GetField(
         "EFGOKLIAOEL", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -32,8 +34,8 @@ public sealed class CustomDroneResupplyModule : EventReceiverBehaviour
     private DeployPlatingModule plating;
     private HullRepairModule hullDrones;
     private CustomArmourRepairDroneModule armourDrones;
-    private float hullCredit;
-    private float armourCredit;
+    [fsProperty] private float hullCredit;
+    [fsProperty] private float armourCredit;
     private ShipDataTable shipData;
     private BattleManager battle;
 

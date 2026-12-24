@@ -16,6 +16,10 @@ python -m deadlock_tools gui --no-browser
 - Bundle edits read the selected path or bundle name. Keep related prefab edits in a single invocation when rebuilding from the same source.
 - Relative paths supplied on the command line are resolved from your working directory. Relative settings-file paths resolve from the project directory or the directory containing the single-file build.
 
+On Linux, `gui --install-launcher` adds Deadlock Tools to the application menu and writes a clickable
+`Deadlock Tools.desktop` beside the `.pyz`. `gui --reuse` opens the editor that is already running from the same build,
+or starts one. Running `deadlock.pyz` without arguments and without a terminal does the same as `gui --reuse`.
+
 ## Ship database
 
 Run `python -m deadlock_tools shipdb COMMAND [ARGS]`. Provide `--levels` with the complete level folder for normal play so the write reaches each applicable copy of the table. Use `--levels path/to/level0` to inspect one scene. Squadron data is read from an assets file such as `sharedassets9.assets` and can also be located by scanning the level folder.
@@ -39,19 +43,26 @@ Run `python -m deadlock_tools shipdb COMMAND [ARGS]`. Provide `--levels` with th
 | `setfleetinfo FIELD VALUE [FIELD VALUE ...]` | Set limits such as `MaxShips` and `StartingFleetPointCap`. |
 | `skirmishinfo` | Show the ships allowed per skirmish / multiplayer fleet (`SkirmishDataTables.maxShips` in level6/7/8/9; stock 10, consoles 8). |
 | `setskirmishinfo maxShips N` | Set it (1-99; also `maxShipsConsole`). See [game/skirmish.md](game/skirmish.md). |
-| `fleeticons [--factory FACTORY]` | List the fleet icon table. |
-| `fleeticon TARGETS SOURCE [--factory FACTORY] [--add-missing]` | Copy a prefab reference to one or more targets. `--add-missing` creates absent factory entries for cloned ships. |
+| `fleeticons [--factory FACTORY] [--json]` | List the fleet icon table (`FleetModelFactory`, default; `ProjectionFactory`; or `all`): each entry's ship, prefab pointer and, when the shared asset file is beside the level files, the model name (`JupiterMk2Fleet`). `--json` prints `{"factories", "tables": [{"file", "source", "factory", "entries": [{"id", "name", "ship", "prefab", "model"}]}]}`. See [game/fleet-icons.md](game/fleet-icons.md). |
+| `fleeticon TARGETS SOURCE [--factory FACTORY] [--add-missing] [--bundle-name NAME]` | Copy a prefab reference to one or more targets. `--add-missing` creates absent factory entries for cloned ships, plus missing `ShipImageDataTable` and `ShipFactory` rows; `--bundle-name` names the battle bundle for a new `ShipFactory` row (default: the ship name in lower case without spaces). Without `--bundle-name` an existing `ShipFactory` row is kept as it is. |
 | `commanders` | Show ranks, XP, leadership intervals, traits, and specialisations. |
 | `setcommanders [--add N] [--xp-growth F] [--every-level]` | Extend the commander rank tables. XP growth compounds on the previous promotion cost. The tool checks every table against the signed 32-bit XP limit (2,147,483,647) before writing. Pair this with a DLL rank-cap patch. |
 | `fixspecs [--revert-specs]` | Repair the commander specialisation lists or restore the shipped Tactician list. |
 | `squadrons [NAME]` | List every squadron (fighters, hull pool, per-fighter hull, max speed, loss thresholds), or show every editable field of one. |
-| `setsquadron NAME FIELD VALUE ...` | Set `MaxShipCount` (1–16; resizes thresholds and formation), `ShipLoss 2,4,8,...`, `HullFactor`, `FighterHull`, or any squadron field (`MaxVelocity`, `MaxHullPoints`, `RetreatDistance`, `launchVelocity` ...). Match part of a name or use `all`. See [docs/game/squadrons.md](game/squadrons.md). |
+| `setsquadron NAME FIELD VALUE ...` | Set `MaxShipCount` (1–16; resizes thresholds and formation), `ShipLoss 2,4,8,...`, `HullFactor`, `FighterHull`, or any squadron field (`MaxVelocity`, `MaxHullPoints`, `RetreatDistance`, `launchVelocity` ...). Match part of a name or use `all`. The fighter count and hull are also written to the `SquadronDataTable` of the level files beside the assets file. See [docs/game/squadrons.md](game/squadrons.md). |
 | `squadronabilities [SQUADRON]` | Abilities on each squadron prefab (menu and slot), and which squadrons each ability can be copied from. Needs the optional UnityPy support and the game's `globalgamemanagers.assets` (`--game-data`) and `Managed` folder (`--managed`); both default to the levels folder. |
 | `setsquadronability SQUADRON add\|remove ABILITY [--donor SQUADRON]` | Add an ability (`board`, `disarm`, `boost_firewalls`, `hack`, `jamming`, `chaff`, `paint_target`, `bomb`, `fire_missile`) by copying it and its helper component from a donor prefab into the squadron's Abilities submenu, or remove one. `setsquadronability SQUADRON set ABILITY field=value ...` changes an ability's settings (e.g. `set chaff maxStock=20`; `squadronabilities` lists them). `stealth` is built in instead of copied: `--battery N` (default 100), `--cooldown TURNS` (default 1), `--stealth-active`; it needs a custom-module DLL with `CustomStealthFallback` (any build from now on), and the command says when the target DLL lacks it. Keeps the table's info-panel `AbilityIDs` in step; Fire munitions also gives a squadron without munitions the donor's. Writes `sharedassets9.assets` and the level files. |
 | `addsquadron DONOR NewPrefabNameSquadron [--table-name N] [--display-name T] [--heading T] [--description T] [--type-id N]` | New squadron type: copies the donor prefab in `sharedassets9.assets`, its `SquadronDataTable` entry (all six copies), registers the prefab in level9's `SquadronFactory`, adds optional localisation strings, and adds a squadron enum member to the DLL (written to the output's `dll`/`Managed` folder). |
 | `setsquadronbays PREFAB [--launch-like PREFAB]` | Add a squadron type to the launch bays of every carrier that may carry it, on each bay that takes the `--launch-like` squadron (default: the stock squadron its name contains). Writes the carrier bundles to the output's `bundles` folder. `addsquadron` does this for the donor automatically. |
 | `addmunition DONOR "New name" [--display-name T] [--heading T] [--description T] [--munition-id N] [--no-research]` | New munition type: copies the donor's missile prefab (new `missileType`), its munition and icon table rows (six levels), its `MissileFactory` entry, optionally its research entries and new text, and adds a munition enum member to the DLL (output `dll` folder). Edit its stats with `setmunition`. See [docs/game/munitions.md](game/munitions.md). |
 | `jamming` / `setjamming global\|squadron ID\|ship ID speed=.. evade=.. accuracy=..` | Show or set jamming penalties: `global` edits `DataTables.JammingPenalty` in level5/85/9; `squadron` / `ship` writes a per-jammer override to `deadlock-jamming.txt` in the output bundles folder (value `-` = back to global; needs the custom-module DLL's CustomJamming). |
+| `enemyfleets [TEXT] [--json]` | List the computer's fleets, fleet sets and difficulty rows whose name contains `TEXT`. See [game/enemy-fleets.md](game/enemy-fleets.md). |
+| `setenemyfleet FLEET SETTING VALUE ...` | Change a fleet (name, or `COMPOSER/NAME` when both campaigns have it). Settings: `ships "SHIP:SQUADRONS:MUNITIONS;..."` (replaces the list), `add "SHIP[:SQUADRONS[:MUNITIONS]]"` (empty slots are filled with something that fits), `remove N`, `wave N`, `survival`, `reinforcement`, `disadvantaged`, `skirmish` (`yes`/`no`), `dlc IDS\|none`. |
+| `swapenemyship OLD NEW [TEXT] [EVERY]` | Replace a ship type in every fleet whose name contains `TEXT` (`""` = all), or only one in every `EVERY`. |
+| `setenemyset COMPOSER/NUMBER\|COMPOSER/new [name ..] [unlock N] [points N] [fleets A,B]` | Change or add a campaign fleet set. |
+| `setenemydifficulty Easy\|Normal\|Hard\|ExtraHard [multiplier F] [additional N] [cap N] [unlimited yes\|no]` | Campaign fleet counts per difficulty, in both campaigns. |
+| `campaignbalance [TEXT] [--json]` / `setcampaignbalance KEY VALUE ...` | Show or set colony tylium, alliance changes, repair costs, officer chance, emergency jump cost and trade-ins, e.g. `tylium.caprica.steadfast 60`. See [game/campaign-balance.md](game/campaign-balance.md). |
+| `battlerules [TEXT] [--json]` / `setbattlerules KEY VALUE ...` | Show or set FTL cooldowns, boarding penalties, the delay between missile orders, survival repair costs and the tactical jump distance, e.g. `ftl.easy.size3 1`. |
 | `munitionstats MUNITION` / `setmunitionstats MUNITION STAT=VALUE ...` | Show or set a munition's combat stats on its missile prefab: `hull`, `armour`, `subsystem`, `blast`, `spread_damage`, `spread_count`, `irradiate`, `irradiate_turns`, `irradiate_percent`, `speed`, `range`, `accuracy` (guided only), `turn_rate`. The table's listed values follow. |
 | `squadronmunitions [TYPE]` / `setsquadronmunitions TYPE ID[,ID...]\|none` | Show or set the munition types a squadron type carries (slot order). Munitions must match the squadron's faction. The fighter's `MunitionSlots` in the ship database follows. When another squadron type shares the fighter with a different count, the squadron gets its own copy of the fighter (ship row, factory entries, bundle copy to the output's `bundles` folder, ShipType enum member to its `dll` folder). |
 | `squadronresearch [TYPE]` / `setsquadronresearch TYPE CAMPAIGNS [cost=RP] [mission=ID] [label=T] [unlocked=yes\|no]` / `setsquadronresearch TYPE CAMPAIGNS remove` | Show or edit which campaigns research a squadron type (`CAMPAIGNS`: `0,2,5` or `all`; 0 Deadlock … 5 Armistice), its RP cost, the story mission required first (-1 = none), its node label and whether it starts unlocked. Edits both research tables (level5, level85). Only the named keys change on an existing entry. |
@@ -133,6 +144,11 @@ Use `--turnaround-repair-actions N` to add or reconcile 1–8 independent turnar
 repair module and one action per bay under **Fighters → Repair Bay**. At eight bays, open **Other** for bays 7–8.
 The matching DLL also creates a launch-slot button per module and assigns indexed shortcuts. To install the ability on a new bundle, also pass `--turnaround-repair-bay` (the Defender donor is picked automatically).
 
+**Directional Missile Screen** is added with `--custom-missile-screen`. After adding it, use
+`--prefab-fields '{"CustomMissileScreenModule.capacity":12,"CustomMissileScreenModule.durationTurns":2}'`
+to edit the prefab. Other fields are `width`, `height`, `offset` from ship centre, and `munitionType`
+under the same `CustomMissileScreenModule.` prefix. Use `-1` for all eligible munitions or a numeric munition ID.
+
 **Vortex Crush** is added with `--custom-vortex-crush`. Set the module’s radius, target range, pull per movement tick, squadron multiplier, collapse armour damage, cooldown and friendly fire in the editor or through `--prefab-fields`. Set `CustomVortexCrushModule.friendlyFire` to `false` for an enemy-only vortex. Set `CustomVortexCrushModule.hullOverflowPercent` between 0 and 100 to choose how much unabsorbed collapse damage reaches the hull. The default is 25.
 
 ## UI layout
@@ -190,11 +206,20 @@ Use `dll mechanics` to show the current mechanics settings. These options are re
 
 | Option | Default | Effect |
 |---|---|---|
-| `--campaign-refit on\|off` | Off | Enables right-click refit on eligible Jupiter and Mercury Mk I ship names in the campaign fleet panel. |
+| `--campaign-refit on\|off` | Off | Enables right-click refit on the ship names in the campaign fleet panel, for ships that have a refit pair. |
+| `--refit-pair FROM TO` | Jupiter and Mercury to their Mk II | Lets ship FROM be refitted to ship TO. Ships are level-table names or type IDs. Replaces FROM's earlier target. Repeatable. |
+| `--remove-refit-pair FROM` | | Removes ship FROM's refit. Repeatable. |
+| `--clear-refit-pairs` / `--reset-refit-pairs` | | Starts from no pairs, or from the two Mk II pairs, before the options above apply. |
+| `--list-refit-ships` | | Lists the ships that can be used in a pair. |
 | `--campaign-refit-turns 0–99` | 2 | Campaign turns the refitting ship spends at the shipyard. Zero upgrades in place immediately. |
 | `--drone-self-targeting on\|off` | On | Allows eligible Deploy Plating, Hull Repair Drone, and Armour Repair Drone users to target their own ship. |
 | `--magazine-loadout-display on\|off` | On | Shows the selected ship's base Magazine Capacity multiplier in the munition picker. |
+| `--performance-log on\|off` | Off | Writes battle timings to `deadlock-performance-<time>.csv` beside the game's `output_log.txt`. See [Battle performance map](game/performance.md#timing-harness). |
+| `--replay-preloaded-rounds 1–10` | 2 (the game alone keeps 4) | Battle replay rounds kept in memory. Fewer use less memory in long, crowded battles; an unloaded round reloads from disk when rewatched. See [Battle performance map](game/performance.md#findings-from-a-20-ship-skirmish-2026-12-20). |
 | `--magazine-bundle PATH` | | Reads an edited ship bundle and writes its munition picker preview. Save ship writes this file automatically. |
+
+Example: `dll mechanics --campaign-refit on --refit-pair artemis minerva --refit-pair ranger janus`. The refit pair
+options read the ship names from the level data (`--levels`, `--dll`). See [Campaign refit](game/campaign-refit.md).
 
 Install the rebuilt custom-module DLL and its corresponding work-tree StreamingAssets changes together.
 
@@ -238,6 +263,96 @@ Run `python -m deadlock_tools gui --commander-posture-discipline spec.json` to a
 `branch` uses the subsystem IDs above. `reduction` accepts 0–1 and defaults to 0.25.
 `unlockRank` defaults to 1. Repeat with different names to add stackable variants. The same
 effect is available under **Commanders → Create a commander ability → Effect**.
+
+### Commander skill tree
+
+`python -m deadlock_tools commanders` views and edits the commander skill tree. It covers the branches, unlock ranks,
+tree rows, prerequisites, exclusions, branch depth, the Captain choice mode and stackable tiers. It does the same as
+the editor's **Commanders** tab. Each change is saved at once, as **Save commander tree** saves it: the level tables
+and the commander DLL code go to the work folder, and the replaced files are backed up. See
+[game/commanders.md](game/commanders.md) for how the game promotes officers.
+
+| Command | Effect |
+|---|---|
+| `tree [BRANCH] [--json]` | List each branch's Captain abilities (or one branch: `0`–`6` or a name such as `FireControl`) with unlock rank, row and rules, then any check warnings. `--json` prints the state in the export format. |
+| `set ABILITY [--rank N\|default] [--row N\|auto] [--requires IDS\|none] [--mode all\|any] [--excludes IDS\|none] [--min-picks N]` | Edit one ability, given by ID or a unique part of its name. `--requires`: abilities the officer must own first, all of them or (`--mode any`) any one. `--excludes`: abilities that block this one once owned. Exclusion works both ways. `--min-picks`: how many Captain abilities the officer must already own (branch depth). `0` or `none` clears a rule. |
+| `add NAME --effect E --bonus B --branch BRANCH [--mode flat\|percentage] [--flagship] [--rank N] [--description T]` | Create a custom ability in a branch. Effects: `stat:ID` (a built-in ship-stat ability 3–20, flat or percentage, optionally flagship only), `tylium` (Tylium per turn), `jump` (extra campaign-map jumps, a whole number 1–10, see below), `cross:BRANCH` (Cross-Training share 0–1 for that subsystem) or `posture` (Posture Discipline 0–1). New text is written to `resources.assets`. |
+| `choice ordered\|free` | `ordered` (game default): the promotion screen offers only the first open Captain ability in list order. `free`: it offers every ability whose rank and rules are met. Either/or picks need `free`. |
+| `branch BRANCH ID[,ID...]` | Replace the Captain abilities a branch offers, in order. |
+| `tiers ABILITY --count N [--bonus B,...] [--rank-step N] [--name STEM]` | Add tiers II…N of a custom-effect ability (stat modifier, Tylium per turn, Cross-Training, Posture Discipline). Each tier is a new ability with the same effect and requires the tier before it. Each goes right after the previous tier in every branch that offers the base ability. Their bonuses add up. `--bonus` gives one value per new tier (default: the base bonus). `--rank-step` sets the ranks between tiers. Built-in abilities cannot have tiers. Each effect, modifier and flagship setting has 10 custom slots. |
+| `export FILE` / `import FILE` | Write or load the whole tree: `branches`, `unlockRanks`, `treeRows`, `rules`, `captainChoice`. |
+
+**Jump range.** Some campaigns limit FTL range: the War Room only accepts a neighbouring sector as a jump
+destination. A jump-range ability lets the officer's fleet reach sectors up to 1 + bonus jumps away. Several owned
+jump-range abilities add up, to at most 10 extra. Campaigns without the limit are unaffected, and so is the
+Tylium cost of a jump. The ability needs the commander DLL code, which Save commander tree builds.
+
+Paths come from the configuration; `--levels`, `--dll`, `--bundles` and `--work` (before the subcommand) override them.
+
+```bash
+python -m deadlock_tools commanders tree FireControl
+python -m deadlock_tools commanders choice free
+python -m deadlock_tools commanders set 8 --requires 6,7 --mode any --min-picks 2
+python -m deadlock_tools commanders set 7 --excludes 6
+python -m deadlock_tools commanders add "Long Jump" --effect jump --bonus 1 --branch Navigation --rank 4
+python -m deadlock_tools commanders tiers "Posture Discipline" --count 3 --bonus 0.1,0.05 --rank-step 2
+```
+
+Saving refuses unknown IDs, a rule on the ability itself, an ability that both requires and excludes another, and
+prerequisite loops. The checks warn about things that save but may not play as intended:
+- an ability unlocking after the last rank;
+- a prerequisite the branch does not offer, or that unlocks later than the ability;
+- branch depth beyond the branch size;
+- an exclusion between two abilities in ordered mode, where the player never gets to choose.
+
+Officers keep abilities they already own when the rules change. The rules apply to later promotions, Academy
+respecs and AI promotions.
+
+### Story missions
+
+`python -m deadlock_tools missions` views and edits the story missions, like the editor's **Missions** tab. Changes go to the work folder with a backup of what they replace. It needs the game's complete `BSG_Data` as `levels`. See [game/custom-campaigns.md](game/custom-campaigns.md) for how missions are stored.
+
+| Command | Effect |
+|---|---|
+| `list [TEXT] [--json]` | Every mission: number, title, scene, map location, rewards, campaigns. |
+| `show MISSION [--json]` | One mission and its numbered enemy ships. `MISSION` is a number or a scene name. |
+| `ships`, `locations` | Ship types that can be added, and places on the campaign map. |
+| `set MISSION [--location PLACE] [--tylium N] [--rp N]` | Location and rewards. Ghost Fleet Offensive and Armistice pick locations in their scripts, so those can't be set. |
+| `enemy MISSION ENEMY [--round N\|start] [--veterancy V] [--difficulty D] [--position X,Y,Z]` | Change one enemy ship. `--difficulty` is the lowest difficulty that has the ship. Write `--position=X,Y,Z` when X is negative. |
+| `add MISSION SHIP [--from SCENE:N]` | Add an enemy ship, with the options of `enemy`. It is a copy of a ship in some mission and brings that ship's loadout. Needs the `ui-assets` support, which the downloads include. |
+| `remove MISSION ENEMY` | Remove an enemy ship. Refused for ships the mission's objectives or script use. |
+| `copy MISSION SCENE [--title T]` | Add a copy as a new mission with its own scene file. The game offers it only once a campaign script uses it. |
+
+A mission shared by two campaigns changes in both. A battle saved before the change keeps its ships. Don't use a copied mission in one of the game's own campaigns: its number is above 61, which would unlock every ship.
+
+```bash
+python -m deadlock_tools missions show 4
+python -m deadlock_tools missions add 4 phobos --round 3 --position=1000,0,-1500
+python -m deadlock_tools missions set 4 --location Scorpia --rp 600
+python -m deadlock_tools missions copy 4 my_mission_1 --title "Ambush at Scorpia"
+```
+
+### Campaigns of your own
+
+`python -m deadlock_tools campaigns` makes campaigns from story missions, like the editor's **Campaigns** tab. They appear in the game's New Campaign menu below the originals, which can't be changed here. It needs the game's complete `BSG_Data` as `levels`.
+
+| Command | Effect |
+|---|---|
+| `list`, `show CAMPAIGN [--json]` | Your campaigns; one campaign's missions, fleets, resources and rules. `CAMPAIGN` is a number or a title. |
+| `missions`, `ships` | Missions a campaign can use, and ships a starting fleet can have. |
+| `create TITLE --missions LIST [options]` | Make a campaign. `LIST` is numbers or scene names in playing order; `4:2` makes the game wait two rounds before it offers mission 4. |
+| `set CAMPAIGN [options]` | Change it. Options you leave out keep their value. |
+| `fleet CAMPAIGN NAME [--location PLACE] [--ships LIST] [--officer NAME[:SPECIALISATION[:XP]]]` | Add or change a starting fleet. The fleet `Daidalos` always exists and holds the Daidalos plus the ships you give it. |
+| `removefleet CAMPAIGN NAME`, `delete CAMPAIGN` | Remove a fleet or the campaign. |
+
+Options of `create` and `set`: `--description`, `--tylium`, `--rp`, and `--on RULE` / `--off RULE`. Rules: `cylonFleets`, `resourceMissions`, `jumpLimits`, `colonyIncome`, `recruitOfficers`; all start on. With `cylonFleets` off the Cylons have no fleets on the map, only the ones in missions.
+
+To change who the player fights or where, copy a mission with `missions copy` and use the copy. After moving a mission to Marathon or Avalon, save the campaign again: those places are hidden until its script shows them. The intro and ending videos are those of the base campaign. Saves of a deleted campaign don't work with a later campaign that gets the same number.
+
+```bash
+python -m deadlock_tools campaigns create "Shadow of Scorpia" --missions 1,4:1,quorum_mission_1 --tylium 5000 --rp 900
+python -m deadlock_tools campaigns fleet "Shadow of Scorpia" "Second Fleet" --location Picon --ships jupiter-battlestar,adamant --officer "Ada Vance:Fire:3000"
+```
 
 ## Mod packages
 

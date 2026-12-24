@@ -1,31 +1,33 @@
 using System.Collections.Generic;
 using BlackLab.Foundation;
+using FullSerializer;
 using UnityEngine;
 
 /// <summary>Configurable EMP with one independently targeted charge per use.</summary>
+[fsObject(MemberSerialization = fsMemberSerialization.OptIn)]
 public sealed class CustomTargetedEmpModule : CustomEmpPulseModule, ADEMJMJBKOI
 {
-    [SerializeField] public int chargesPerCooldown = 4;
-    [SerializeField] public float targetRange = 4000f;
-    [SerializeField] public int burstIntervalTicks = 10;
+    [SerializeField, fsIgnore] public int chargesPerCooldown = 4;
+    [SerializeField, fsIgnore] public float targetRange = 4000f;
+    [SerializeField, fsIgnore] public int burstIntervalTicks = 10;
 
-    private readonly List<Vector3> queuedLocations = new List<Vector3>();
+    [fsProperty] private List<Vector3> queuedLocations = new List<Vector3>();
     private readonly HashSet<int> processedSalvoMissiles = new HashSet<int>();
     private ShipInfo targetedSource;
     private BattleManager targetedBattle;
-    private int targetedDelayTicksLeft;
-    private int burstIntervalTicksLeft;
-    private int salvoBurstIndex;
-    private int salvoAffected;
-    private int salvoMissilesDestroyed;
-    private int salvoFightersStunned;
-    private int salvoFightersJammed;
-    private int chargesUsedThisTurn;
+    [fsProperty] private int targetedDelayTicksLeft;
+    [fsProperty] private int burstIntervalTicksLeft;
+    [fsProperty] private int salvoBurstIndex;
+    [fsProperty] private int salvoAffected;
+    [fsProperty] private int salvoMissilesDestroyed;
+    [fsProperty] private int salvoFightersStunned;
+    [fsProperty] private int salvoFightersJammed;
+    [fsProperty] private int chargesUsedThisTurn;
     private ShipInfo selectingSource;
     private BattleManager selectingBattle;
     private bool selectingPoint;
-    private bool awaitingTurnStart;
-    private bool salvoStarted;
+    [fsProperty] private bool awaitingTurnStart;
+    [fsProperty] private bool salvoStarted;
 
     protected override string AbilityLabel => "Targeted EMP";
     protected override bool HasAdditionalPendingTicks => targetedDelayTicksLeft > 0 ||
@@ -43,6 +45,21 @@ public sealed class CustomTargetedEmpModule : CustomEmpPulseModule, ADEMJMJBKOI
     protected override int DamageStat => CustomModuleSubsystems.TargetedEmpDamage;
 
     private float EffectiveTargetRange => CustomModuleSubsystems.Scale(targetRange, this, CustomModuleSubsystems.TargetedEmpRange);
+
+    /// <summary>A battle loaded from a save keeps the queued points and an unfinished salvo.</summary>
+    public override void OnResumeMission()
+    {
+        base.OnResumeMission();
+        if (queuedLocations == null) queuedLocations = new List<Vector3>();
+        if (queuedLocations.Count == 0)
+        {
+            ClearSalvo();
+            return;
+        }
+        targetedSource = GetComponent<ShipInfo>();
+        targetedBattle = RefMan.GetBehaviour<BattleManager>(false, false, false);
+        if ((targetedDelayTicksLeft > 0 || burstIntervalTicksLeft > 0) && !EnsureTickSubscription()) ClearSalvo();
+    }
 
     public bool BeginPointSelection(ShipInfo source, BattleManager battle)
     {

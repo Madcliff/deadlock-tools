@@ -5,6 +5,9 @@ tools:
   xor       decrypt / encrypt ship bundles
   weapons   edit a ship bundle: turrets, carrier/munition slots, systems, abilities
   shipdb    read and edit the ship / munition / research / commander tables in the level files
+  commanders  view and edit the commander skill tree: branches, unlock ranks, prerequisites, tiers
+  missions  view and edit story missions: enemy ships, map location, rewards; copy a mission
+  campaigns  make campaigns of your own: missions in order, starting fleets, starting resources
   dll       patch Assembly-CSharp.dll (max rank, command nodes, munition load, repair shortcuts)
   ui        adjust game UI assets for ships with expanded slot lists
   mod       export, preview, and stage mod packages
@@ -20,6 +23,9 @@ TOOLS = {
     "xor": ("deadlock_tools.bundle_xor", "main"),
     "weapons": ("deadlock_tools.weapons", "main"),
     "shipdb": ("deadlock_tools.shipdb", "main"),
+    "commanders": ("deadlock_tools.commander_cli", "main"),
+    "missions": ("deadlock_tools.mission_cli", "main"),
+    "campaigns": ("deadlock_tools.campaign_cli", "main"),
     "dll": ("deadlock_tools.dll", "main"),
     "ui": ("deadlock_tools.ui", "main"),
     "mod": ("deadlock_tools.modpack", "main"),
@@ -43,6 +49,10 @@ def safe_output():
 def main(argv=None):
     safe_output()
     argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv:
+        from deadlock_tools import launcher
+        if launcher.clicked():
+            argv = ["gui", "--reuse"]
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__.strip())
         return 0

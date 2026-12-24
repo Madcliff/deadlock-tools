@@ -58,11 +58,12 @@ def save_asset(serialized_file, source_path, target_path):
     return len(data)
 
 
-def update_key_assets(levels, output_root, action_count, managed=None):
+def update_key_assets(levels, output_root, action_count, managed=None, keep_existing=False):
     """Stage level3 key mappings and their localized labels for repair actions.
 
     managed: the game's Managed/ folder (type trees for the KeyManager MonoBehaviour); defaults to
-    <levels>/Managed, which is missing when the level files are kept apart from the game install."""
+    <levels>/Managed, which is missing when the level files are kept apart from the game install.
+    keep_existing: only add shortcuts, never remove ones already there. Returns the number of shortcuts written."""
     if not 0 <= action_count <= MAX_REPAIR_ACTIONS:
         raise ValueError(f"repair action count must be between 0 and {MAX_REPAIR_ACTIONS}")
     try:
@@ -103,6 +104,9 @@ def update_key_assets(levels, output_root, action_count, managed=None):
 
     obj, fields = candidates[0]
     generated_range = range(FIRST_FUNCTION, FIRST_FUNCTION + MAX_REPAIR_ACTIONS)
+    if keep_existing:
+        action_count = max([action_count] + [int(item["function"]) - FIRST_FUNCTION + 1 for layout in ("Mappings", "MappingsAZERTY")
+                                             for item in fields[layout] if int(item["function"]) in generated_range])
     for layout in ("Mappings", "MappingsAZERTY"):
         mappings = fields[layout]
         by_function = {int(item["function"]): item for item in mappings}
@@ -164,6 +168,7 @@ def update_key_assets(levels, output_root, action_count, managed=None):
         raise ValueError("missing localized keymapping text assets: " + ", ".join(missing))
     save_asset(resources.files[_file_key(resources, resources_source)], resources_source, os.path.join(output_root, "resources.assets"))
     print(f"staged {action_count} indexed repair-bay shortcut(s) in level3 and localized key mappings")
+    return action_count
 
 
 def key_action_count(levels, overlay=None):

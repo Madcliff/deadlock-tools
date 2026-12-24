@@ -1,4 +1,4 @@
-name: Windows standalone
+name: Standalone downloads
 
 on:
   workflow_dispatch:
@@ -12,6 +12,23 @@ on:
       - pyproject.toml
       - scripts/windows_entry.py
       - scripts/smoke_windows.py
+      - scripts/build_pyz.py
+      - scripts/build_linux.py
+      - scripts/smoke_linux.py
+      - dll_modules/**
+      - tests/test_bundle_compression.py
+      - LICENSE
+  pull_request:
+    paths:
+      - .github/workflows/windows.yml
+      - deadlock_tools/**
+      - pyproject.toml
+      - scripts/windows_entry.py
+      - scripts/smoke_windows.py
+      - scripts/build_pyz.py
+      - scripts/build_linux.py
+      - scripts/smoke_linux.py
+      - dll_modules/**
       - tests/test_bundle_compression.py
       - LICENSE
 
@@ -31,8 +48,6 @@ jobs:
         run: |
           python -m pip install PyInstaller==6.16.0 ".[ui-assets]"
           python -m PyInstaller --clean --noconfirm --onefile --name DeadlockTools --paths . --collect-submodules deadlock_tools --collect-all UnityPy --collect-all TypeTreeGeneratorAPI scripts/windows_entry.py
-      - name: Build combined editor
-        run: python scripts/build_pyz.py
       - name: Test bundle compression
         run: python -m unittest tests.test_bundle_compression
       - name: Test executable
@@ -44,17 +59,38 @@ jobs:
           name: DeadlockTools-Windows-x64
           path: dist/DeadlockTools-Windows-x64.zip
           if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build Linux download and combined editor
+        run: |
+          python -m pip install uv==0.14.0
+          uv python install 3.12.16 --install-dir "$RUNNER_TEMP/python" --no-bin
+          python scripts/build_linux.py "$RUNNER_TEMP/python/cpython-3.12.16-linux-x86_64-gnu"
+      - name: Test launcher and editor saves
+        run: python -m unittest tests.test_launcher tests.test_editor_saves tests.test_console_encoding
+      - name: Test Linux download
+        run: python scripts/smoke_linux.py dist/DeadlockTools-Linux-x64.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeadlockTools-Linux-x64
+          path: dist/DeadlockTools-Linux-x64.tar.gz
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: DeadlockTools-Combined-Editor
           path: dist/deadlock.pyz
           if-no-files-found: error
 
-
   publish:
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, linux]
     permissions:
       contents: write
     steps:
@@ -64,10 +100,14 @@ jobs:
           path: dist
       - uses: actions/download-artifact@v4
         with:
+          name: DeadlockTools-Linux-x64
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
           name: DeadlockTools-Combined-Editor
           path: dist
       - name: Attach release downloads
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$RELEASE_TAG" dist/DeadlockTools-Windows-x64.zip dist/deadlock.pyz --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$RELEASE_TAG" dist/DeadlockTools-Windows-x64.zip dist/DeadlockTools-Linux-x64.tar.gz dist/deadlock.pyz --repo "$GITHUB_REPOSITORY"
