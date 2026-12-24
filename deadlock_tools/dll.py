@@ -302,7 +302,7 @@ BUILT_IN_PATCHES = (
     ("Commander Cross-Training", (b"ApplyCrossTraining",)),
     ("Commander Posture Discipline", (b"MitigatePosturePenalty",)),
     ("Campaign and skirmish fleet limits", (b"CustomSkirmishFleetCap",)),
-    ("Campaign Mk II refit", (b"CustomCampaignRefit",)),
+    ("Campaign ship refit", (b"CustomCampaignRefit",)),
     ("Timed campaign refit", (b"DeadlockRefitShip", b"CompleteQueuedRefit")),
     ("Crew subsystem modifiers", (b"CustomSubsystemModifiers",)),
     ("Module subsystem scaling", (b"CustomModuleSubsystems",)),
@@ -374,13 +374,54 @@ def _managed_dir(levels, dll):
     return inside if os.path.isdir(inside) else os.path.dirname(os.path.abspath(dll))
 
 
+def _refit_pairs(args, pairs):
+    """Apply the --*-refit-pair options to the saved pairs. Ships are named by level-table name or type ID."""
+    from deadlock_tools import mechanics, shipdb as sd
+    ships = {}
+    if args.refit_pair or args.remove_refit_pair or args.list_refit_ships:
+        levels = config.setting("levels", args.levels)
+        table = config.latest(os.path.join(levels, "level0"), "levels", args.out, quiet=True)
+        db = sd.Db(config.setting("dll", args.dll), table)
+        ships = mechanics.refit_ships(db)
+        if args.list_refit_ships:
+            for ship, name in sorted(ships.items()): print("%4d  %s" % (ship, name))
+
+    def ship_id(text):
+        if text.isdigit(): return int(text)
+        for ship, name in ships.items():
+            if name.lower() == text.lower(): return ship
+        raise SystemExit("no Colonial ship named %r that can be refitted. Try: --list-refit-ships" % text)
+
+    start = [] if args.clear_refit_pairs else mechanics.DEFAULTS["campaign_refit_pairs"] if args.reset_refit_pairs else pairs
+    result = [list(pair) for pair in start]
+    for source in args.remove_refit_pair or ():
+        source = ship_id(source)
+        if not any(p[0] == source for p in result): raise SystemExit("ship type %d has no refit pair" % source)
+        result = [p for p in result if p[0] != source]
+    for source, target in args.refit_pair or ():
+        pair = [ship_id(source), ship_id(target)]
+        result = [p for p in result if p[0] != pair[0]] + [pair]
+    try:
+        mechanics.check_new_pairs(result, pairs, ships)
+    except ValueError as error:
+        raise SystemExit(str(error))
+    return result
+
+
 def mechanics_command(argv):
     from pathlib import Path
     from deadlock_tools import mechanics
     parser = argparse.ArgumentParser(prog="deadlock dll mechanics")
-    config.add_path_args(parser, "out", "bundles")
+    config.add_path_args(parser, "out", "bundles", "levels", "dll")
     parser.add_argument("--campaign-refit", choices=("on", "off"))
     parser.add_argument("--campaign-refit-turns", type=int, choices=range(100), metavar="0–99")
+    parser.add_argument("--refit-pair", nargs=2, action="append", metavar=("FROM", "TO"),
+                        help="let ship FROM be refitted to TO (names or type IDs; replaces FROM's earlier target; repeatable)")
+    parser.add_argument("--remove-refit-pair", action="append", metavar="FROM", help="remove ship FROM's refit (repeatable)")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--clear-refit-pairs", action="store_true", help="remove every refit pair first")
+    group.add_argument("--reset-refit-pairs", action="store_true", help="go back to the Jupiter and Mercury Mk II pairs first")
+    parser.add_argument("--list-refit-ships", action="store_true", help="list the ships that can be used in a pair")
     parser.add_argument("--drone-self-targeting", choices=("on", "off"))
     parser.add_argument("--magazine-loadout-display", choices=("on", "off"))
     parser.add_argument("--performance-log", choices=("on", "off"),
@@ -399,6 +440,9 @@ def mechanics_command(argv):
     for key in mechanics.INTEGERS:
         if getattr(args, key) is not None:
             changes[key] = getattr(args, key)
+    pairs = _refit_pairs(args, settings["campaign_refit_pairs"])
+    if pairs != settings["campaign_refit_pairs"]:
+        changes["campaign_refit_pairs"] = pairs
     if changes:
         settings.update(changes)
         mechanics.write(path, settings)
@@ -407,7 +451,8 @@ def mechanics_command(argv):
         (folder / filename).write_text(value, encoding="ascii")
         print("Magazine loadout preview:", folder / filename)
     for key, value in settings.items():
-        print(key + ": " + (("on" if value else "off") if type(value) is bool else str(value)))
+        print(key + ": " + (("on" if value else "off") if type(value) is bool else
+                             mechanics.format_pairs(value) if key == "campaign_refit_pairs" else str(value)))
 
 
 def main():

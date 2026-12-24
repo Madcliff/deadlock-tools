@@ -913,11 +913,16 @@ class Project:
                         if key in mechanics.INTEGERS:
                             settings[key] = mechanics.check_integer(key, body[key])
                             continue
+                        if key == "campaign_refit_pairs":
+                            mechanics.check_new_pairs(body[key], settings[key], mechanics.refit_ships(self.view()))
+                            settings[key] = mechanics.refit_pairs(body[key])
+                            continue
                         if type(body[key]) is not bool:
                             raise ValueError(key + " must be true or false")
                         settings[key] = body[key]
                 mechanics.write(target, settings)
-        return settings
+            ships = mechanics.refit_ships(self.view())
+        return dict(settings, refit_ships=[{"id": ship, "name": name} for ship, name in ships.items()])
 
     def _skirmish_file(self):
         from deadlock_tools import skirmish
@@ -4514,15 +4519,30 @@ function mechanicsDllCard(){
  const turns=el('input',{type:'number',min:0,max:99,step:1,required:true});
  const replay=el('input',{type:'number',min:1,max:10,step:1,required:true});
  const status=el('span',{class:'hint'}),save=el('button',{class:'pri',disabled:true},'Save mechanics');
- const update=r=>{refit.checked=r.campaign_refit;turns.value=r.campaign_refit_turns;drones.checked=r.drone_self_targeting;magazine.checked=r.magazine_loadout_display;perf.checked=r.performance_log;replay.value=r.replay_preloaded_rounds};
+ const update=r=>{refit.checked=r.campaign_refit;turns.value=r.campaign_refit_turns;drones.checked=r.drone_self_targeting;magazine.checked=r.magazine_loadout_display;perf.checked=r.performance_log;replay.value=r.replay_preloaded_rounds;
+   refitShips=r.refit_ships;pairs.replaceChildren(...r.campaign_refit_pairs.map(p=>pairRow(...p)))};
+ let refitShips=[];const pairs=el('div',{class:'refit-pairs'});
+ const shipSelect=(id,label)=>{const known=refitShips.some(s=>s.id===id);
+   const pick=el('select',{'aria-label':label},[el('option',{value:''},'Choose a ship'),...refitShips.map(s=>el('option',{value:s.id},s.name)),
+     ...(id==null||known?[]:[el('option',{value:id},'Ship type '+id+' (not in the level data)')])]);pick.value=id??'';return pick};
+ const pairRow=(from,to)=>{const row=el('div',{class:'row',style:'margin-top:6px'},shipSelect(from,'Ship to refit'),el('span',{},'refits to'),shipSelect(to,'Refit result'),
+   el('button',{class:'sec',type:'button',onclick:()=>row.remove()},'Remove'));return row};
+ const readPairs=()=>{const seen=new Set();return [...pairs.children].map(row=>{const picks=[...row.querySelectorAll('select')],ids=picks.map(s=>s.value),name=picks[0].selectedOptions[0].textContent;
+   if(ids.includes(''))throw Error('Choose both ships in every refit pair, or remove the empty pair.');
+   if(ids[0]===ids[1])throw Error(name+' cannot be refitted to itself.');
+   if(seen.has(ids[0]))throw Error(name+' is in more than one refit pair. Each ship can refit to one other ship.');
+   seen.add(ids[0]);return ids.map(Number)})};
  api('/api/dll/mechanics',{}).then(r=>{update(r);save.disabled=false}).catch(e=>{status.textContent=e.message});
  save.onclick=async()=>{if(!turns.reportValidity()||!replay.reportValidity())return;save.disabled=true;try{
-   update(await api('/api/dll/mechanics/save',{campaign_refit:refit.checked,campaign_refit_turns:turns.valueAsNumber,drone_self_targeting:drones.checked,magazine_loadout_display:magazine.checked,performance_log:perf.checked,replay_preloaded_rounds:replay.valueAsNumber}));
+   update(await api('/api/dll/mechanics/save',{campaign_refit:refit.checked,campaign_refit_turns:turns.valueAsNumber,campaign_refit_pairs:readPairs(),drone_self_targeting:drones.checked,magazine_loadout_display:magazine.checked,performance_log:perf.checked,replay_preloaded_rounds:replay.valueAsNumber}));
    status.textContent='Saved. Restart the game after installing the settings.';
  }catch(e){status.textContent=e.message}finally{save.disabled=false}};
  return el('div',{class:'card'},el('h3',{},'Mechanics'),
-   el('label',{class:'f chk'},refit,'Campaign Mk II refit'),
+   el('label',{class:'f chk'},refit,'Campaign ship refit'),
    el('label',{class:'f'},'Refit downtime in campaign turns (0 for immediate)',turns),
+   el('div',{title:'dll mechanics --refit-pair FROM TO',style:'margin:8px 0'},el('div',{},'Refit pairs'),
+    el('div',{class:'hint'},'Each ship can refit to one other ship. The new ship must be unlocked in the campaign.'),pairs,
+    el('div',{class:'row',style:'margin-top:6px'},el('button',{class:'sec',type:'button',onclick:()=>pairs.append(pairRow())},'Add refit pair'))),
    el('label',{class:'f chk'},drones,'Allow drones to target their own ship'),
    el('label',{class:'f chk'},magazine,'Show expanded magazine capacity in the munition picker'),
    el('label',{class:'f chk',title:'One CSV file per battle, with a row per phase and round'},perf,'Log battle timings (deadlock-performance-*.csv beside the game log)'),
