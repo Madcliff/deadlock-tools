@@ -25,13 +25,15 @@ TABS
 
 The work folder mirrors BSG_Data so its contents can be merged into the game installation.
 """
-import argparse, json, os, subprocess, sys, struct, threading, webbrowser
+import argparse, json, math, os, subprocess, sys, struct, threading, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 if __package__ in (None, ""): sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from deadlock_tools import config
 from deadlock_tools import commander_editor as cmod
+from deadlock_tools import commander_tree as ctree
+from deadlock_tools import launcher
 from deadlock_tools import localisation as loc
 from deadlock_tools import shipdb as sd
 from deadlock_tools import ship_types as stypes
@@ -104,6 +106,7 @@ class Project:
             except BaseException: pass
         if not self.table_files: raise SystemExit("no level file with the ship table found in %s" % levels)
         self._view = None
+        self._fleet_icons = None
 
     def src_for(self, f, fresh=False):
         """Prefer the same-named file in the merge-ready work tree, else the configured default."""
@@ -128,29 +131,29 @@ class Project:
         return {filename: (os.path.getsize(os.path.join(staged, filename)), os.stat(os.path.join(staged, filename)).st_mtime_ns)
                 for filename in os.listdir(staged) if os.path.isfile(os.path.join(staged, filename))}
 
-    def promote_stage(self, kind, before=None):
-        import shutil
-        staged = self.stage_dir(kind)
-        target_dir = self.work_paths[kind]
-        os.makedirs(target_dir, exist_ok=True)
-        copied = []
-        for filename in os.listdir(staged) if os.path.isdir(staged) else []:
-            src = os.path.join(staged, filename)
-            if not os.path.isfile(src): continue
-            stat = os.stat(src); prior = (before or {}).get(filename)
-            if prior == (stat.st_size, stat.st_mtime_ns): continue
-            target = os.path.join(target_dir, filename)
-            shutil.copy2(src, target); copied.append(target)
-        return copied
-
-    def run_staged(self, kind, cmd, timeout):
-        """Run a CLI edit in its expected output folder, then promote changed files to the work tree."""
+    def run_staged(self, kinds, cmd, timeout, label):
+        """Run a CLI edit in its expected output folders, then promote the files it changed to the work tree: together,
+        with a backup of what they replace. Returns (result, [promoted paths], backup folder or None)."""
         with self.lock:
-            before = self.prepare_stage(kind)
+            before = {kind: self.prepare_stage(kind) for kind in kinds}
             result = run_cmd(cmd, timeout)
-            if result.returncode == 0:
-                self.promote_stage(kind, before)
-        return result
+            outputs = []
+            for kind in kinds if result.returncode == 0 else ():
+                for filename in sorted(os.listdir(self.stage_dir(kind))):
+                    path = os.path.join(self.stage_dir(kind), filename)
+                    stat = os.stat(path)
+                    if os.path.isfile(path) and before[kind].get(filename) != (stat.st_size, stat.st_mtime_ns):
+                        with open(path, "rb") as stream:
+                            outputs.append((stream.read(), os.path.join(self.work_paths[kind], filename)))
+            backup = self._promote(outputs, label)
+        return result, [target for _data, target in outputs], backup
+
+    def tool_output(self, result):
+        """A CLI tool's output, naming the work-tree files its staged copies were promoted to."""
+        output = result.stdout + result.stderr
+        for kind, target in self.work_paths.items():
+            output = output.replace(self.stage_dir(kind), target)
+        return output
 
     def view(self, fresh=False):
         path = self.src_for(self.table_files[0], fresh); key = (path, os.path.getmtime(path))
@@ -181,6 +184,24 @@ class Project:
                 "vet": {"ranks": [{"rank": r["Rank"], "xp": r["XPRequired"]} for r in db.res["CrewVeterancyRankInfo"]],
                         "effects": {str(i): n for i, n in db.effect.items()},
                         "current": [{"rank": rk["Rank"], "effects": [{"effect": e["Effect"], "value": num(e["BonusAmount"])} for e in rk["Effects"]]} for rk in s["CrewVeterancyRankEffects"]]}}
+
+    def fleet_icons(self, factory="FleetModelFactory", fresh=False):
+        """The fleet icon tables (shipdb fleeticons --json), read from the work tree's level files where they exist."""
+        import re
+        factory = factory or "FleetModelFactory"
+        if factory != "all" and factory not in sd.FLEET_ICON_FACTORIES:
+            raise ValueError("unknown icon table %s" % factory)
+        factories = list(sd.FLEET_ICON_FACTORIES) if factory == "all" else [factory]
+        files = [(os.path.basename(f), self.src_for(f, fresh)) for f in sd.files_of(self.levels)
+                 if re.fullmatch(r"level\d+", os.path.basename(f))]           # the factories live in the scene files
+        key = (tuple(factories), tuple((path, os.path.getmtime(path)) for _name, path in files))
+        if self._fleet_icons and self._fleet_icons[0] == key:
+            return self._fleet_icons[1]
+        tables = sd.fleet_icon_tables(self.dll, files, factories, self.S, [self.levels])
+        result = {"factories": factories, "tables": tables,
+                  "cmd": "shipdb fleeticons --factory %s --json" % factory}
+        self._fleet_icons = (key, result)
+        return result
 
     def clone_ship(self, body):
         """Create a new ship by cloning an existing database row and game bundle."""
@@ -408,16 +429,28 @@ class Project:
                     "files": [os.path.basename(target) for _, target in outputs],
                     "backup": backup_root if backups else None, "message": result.stdout.strip()}
 
-    def commanders(self, fresh=False):
+    def commander_settings(self):
+        """Saved unlock ranks, tree rows, tree rules and Captain choice mode (commander_ability_levels.json)."""
         try:
-            saved_ranks = json.load(open(self.commander_levels_path, encoding="utf-8"))
-            saved_rows = saved_ranks.pop("treeRows", {})
-            saved_ranks = {int(key): int(value) for key, value in saved_ranks.items()}
-            saved_rows = {int(key): int(value) for key, value in saved_rows.items()}
+            with open(self.commander_levels_path, encoding="utf-8") as stream:
+                saved = json.load(stream)
+            rows = saved.pop("treeRows", {}) or {}
+            rules = saved.pop("rules", {}) or {}
+            choice = saved.pop("captainChoice", "ordered")
+            ranks = {int(key): int(value) for key, value in saved.items()}
+            rows = {int(key): int(value) for key, value in rows.items()}
+            rules = {int(key): value for key, value in rules.items() if isinstance(value, dict)}
+            choice = ctree.normalize_choice(choice)
         except FileNotFoundError:
-            saved_ranks = saved_rows = {}
-        except (ValueError, TypeError, OSError):
-            saved_ranks = saved_rows = {}
+            ranks, rows, rules, choice = {}, {}, {}, "ordered"
+        except (ValueError, TypeError, OSError, AttributeError) as error:
+            raise ValueError("The saved commander settings could not be read. Repair %s or restore it from a "
+                             "backup. Deleting it resets the unlock ranks, tree rows and tree rules. (%s)"
+                             % (self.commander_levels_path, error)) from error
+        return ranks, rows, rules, choice
+
+    def commanders(self, fresh=False):
+        saved_ranks, saved_rows, saved_rules, choice = self.commander_settings()
         for f in self.table_files:
             path = self.src_for(f, fresh)
             try:
@@ -426,17 +459,24 @@ class Project:
                 for ability in result["abilities"]:
                     ability["unlockRank"] = saved_ranks.get(int(ability["id"]))
                     ability["treeRow"] = saved_rows.get(int(ability["id"]))
+                known = {int(a["id"]) for a in result["abilities"]}
+                result["rules"] = {str(aid): rule for aid, rule in sorted(saved_rules.items()) if aid in known}
+                result["captainChoice"] = choice
+                result["warnings"] = ctree.check(result, {int(k): v for k, v in result["rules"].items()}, choice)
                 result["source"] = path
                 return result
             except LookupError:
                 continue
         raise ValueError("No commander skill-tree tables were found in the configured level data.")
 
-    def _commander_dll_candidate(self, transaction_dir, has_custom, unlock_ranks, needs_level_lookup=False, source=None, tree_rows=None):
+    def _commander_dll_candidate(self, transaction_dir, has_custom, unlock_ranks, needs_level_lookup=False, source=None,
+                                 tree_rows=None, rules=None, choice="ordered"):
         work_dll = os.path.join(self.work_paths["dll"], os.path.basename(self.dll))
         source = source or (work_dll if os.path.isfile(work_dll) else self.dll)
         with open(source, "rb") as stream: source_bytes = stream.read()
-        if not (has_custom or unlock_ranks or tree_rows or needs_level_lookup or b"CustomCommanderAbilityLevels" in source_bytes):
+        tree_logic = bool(rules) or choice == "free"
+        if not (has_custom or unlock_ranks or tree_rows or needs_level_lookup or tree_logic
+                or b"CustomCommanderAbilityLevels" in source_bytes):
             return None
         levels = self.levels if os.path.isdir(self.levels) else os.path.dirname(self.levels)
         candidates = [os.path.join(levels, "Managed"), os.path.dirname(self.dll)]
@@ -456,7 +496,7 @@ class Project:
                     archive.extract(name, build_root)
         current = source
         if has_custom and (b"GrantTurnTylium" not in source_bytes or b"ApplyCrossTraining" not in source_bytes
-                           or b"MitigatePosturePenalty" not in source_bytes):
+                           or b"MitigatePosturePenalty" not in source_bytes or b"ExtendJumpRange" not in source_bytes):
             output = os.path.join(transaction_dir, "Assembly-CSharp.commander-stat.dll")
             script = os.path.join(build_root, "scripts", "build_commander_modifiers.sh")
             result = run_cmd(["bash", script, managed, current, output], 600)
@@ -464,17 +504,12 @@ class Project:
                 raise RuntimeError("could not build commander stat effects; no level changes were saved:\n" + (result.stdout + result.stderr)[-10000:])
             current = output
         existing_levels = b"CustomCommanderAbilityLevels" in source_bytes
-        if unlock_ranks or tree_rows or needs_level_lookup or existing_levels:
+        if unlock_ranks or tree_rows or needs_level_lookup or existing_levels or tree_logic:
             template_path = os.path.join(build_root, "dll_modules", "CustomCommanderAbilityLevels.cs")
             template = open(template_path, encoding="utf-8").read()
-            cases = "\n".join("            case %d: return %d;" % (int(ability_id), int(rank))
-                                for ability_id, rank in sorted(unlock_ranks.items()))
             generated = os.path.join(transaction_dir, "CommanderAbilityRanks.Generated.cs")
             with open(generated, "w", encoding="utf-8") as stream:
-                rows = "\n".join("            case %d: return %d;" % (aid, row)
-                                 for aid, row in sorted((tree_rows or {}).items()))
-                stream.write(template.replace("// GENERATED_RANK_CASES", cases)
-                             .replace("// GENERATED_TREE_ROW_CASES", rows))
+                stream.write(ctree.render_source(template, unlock_ranks, tree_rows, rules, choice))
             output = os.path.join(transaction_dir, "Assembly-CSharp.commander.dll")
             script = os.path.join(build_root, "scripts", "build_commander_ability_levels.sh")
             result = run_cmd(["bash", script, managed, current, output, generated], 600)
@@ -545,9 +580,14 @@ class Project:
                 if not 1 <= unlock_rank <= current_commander["rankCount"]:
                     raise ValueError("unlock rank must be between 1 and %d" % current_commander["rankCount"])
                 unlock_ranks[aid] = unlock_rank
+            _, saved_rows, saved_rules, saved_choice = self.commander_settings()
             if submitted_rows is None:
-                submitted_rows = {a["id"]: a["treeRow"] for a in self.commanders()["abilities"]
-                                  if a["treeRow"] is not None}
+                submitted_rows = dict(saved_rows)
+            submitted_rules = body.get("rules")
+            if submitted_rules is None:
+                submitted_rules = {aid: rule for aid, rule in saved_rules.items() if aid in known_ids}
+            rules = ctree.normalize_rules(submitted_rules, known_ids)
+            choice = ctree.normalize_choice(body.get("captainChoice", saved_choice))
             if not isinstance(submitted_rows, dict):
                 raise ValueError("Commander tree rows must be an ability-to-row mapping.")
             tree_rows = {}
@@ -595,7 +635,8 @@ class Project:
             # out-of-range CIC choice can prevent that branch from rendering.
             needs_level_lookup = any(len(choices) > 3 for choices in assignments.values())
             dll_candidate = self._commander_dll_candidate(
-                transaction_dir, has_custom, unlock_ranks, needs_level_lookup, tree_rows=tree_rows
+                transaction_dir, has_custom, unlock_ranks, needs_level_lookup, tree_rows=tree_rows,
+                rules=rules, choice=choice
             )
             level_outputs = []
             staged = self.stage_dir("levels")
@@ -614,6 +655,8 @@ class Project:
             with open(ranks_stage, "w", encoding="utf-8") as stream:
                 settings = {str(key): value for key, value in sorted(unlock_ranks.items())}
                 settings["treeRows"] = dict(sorted(tree_rows.items()))
+                settings["rules"] = {str(key): value for key, value in sorted(rules.items())}
+                settings["captainChoice"] = choice
                 json.dump(settings, stream, indent=2)
                 stream.write("\n")
             outputs.append((ranks_stage, self.commander_levels_path))
@@ -640,7 +683,12 @@ class Project:
                     elif os.path.exists(target): os.unlink(target)
                 raise
             self._view = None
+            try:
+                warnings = self.commanders()["warnings"]
+            except ValueError:
+                warnings = []
         return {"ok": True, "files": [os.path.basename(target) for _, target in level_outputs],
+                "warnings": warnings, "rules": {str(k): v for k, v in sorted(rules.items())}, "captainChoice": choice,
                 "tables": changed, "dll": os.path.join(self.work_paths["dll"], os.path.basename(self.dll)) if dll_candidate else None,
                 "localisation": os.path.join(self.game_data, "resources.assets") if localisation_output else None,
                 "unlockRanks": unlock_ranks, "backup": backup_root if backups else None}
@@ -862,8 +910,8 @@ class Project:
             if body is not None:
                 for key in mechanics.DEFAULTS:
                     if key in body:
-                        if key == "campaign_refit_turns":
-                            settings[key] = mechanics.refit_turns(body[key])
+                        if key in mechanics.INTEGERS:
+                            settings[key] = mechanics.check_integer(key, body[key])
                             continue
                         if type(body[key]) is not bool:
                             raise ValueError(key + " must be true or false")
@@ -942,6 +990,47 @@ class Project:
                 outputs.append((jm.render(overrides), os.path.join(self.work_paths["bundles"], jm.FILE)))
                 log.append("per-jammer overrides: %d jammer(s) -> %s" % (len(overrides), jm.FILE))
             backup = self._promote(outputs, "jamming") if outputs else None
+        return {"ok": True, "log": log or ["no change"], "backup": backup}
+
+    def _table_levels(self, fresh=False):
+        from deadlock_tools import level_tables as lt
+        folder = self.levels if os.path.isdir(self.levels) else os.path.dirname(self.levels)
+        return lt.load_levels(folder, lambda path: self.src_for(path, fresh))
+
+    def _save_levels(self, changed, label):
+        return self._promote([(data, os.path.join(self.work_paths["levels"], name)) for name, data in changed.items()], label) if changed else None
+
+    def enemy_fleets(self, body):
+        """Game balance page: the computer's fleets, fleet sets and difficulty rows, and what a fleet can hold"""
+        from deadlock_tools import fleets
+        levels = self._table_levels(bool(body.get("fresh")))
+        known = fleets.catalogue(self.S, levels)
+        loadouts = {}
+        for ship in known["ships"]:
+            try:
+                loadouts[ship] = fleets.default_loadout(ship, known)
+            except ValueError:
+                continue
+        return {"composers": fleets.read(self.S, levels), "known": known, "loadouts": loadouts, "maxShips": fleets.MAX_SHIPS,
+                "difficulties": fleets.difficulty_names(self.S), "dlc": fleets.dlc_names(self.S)}
+
+    def save_enemy_fleets(self, body):
+        from deadlock_tools import fleets
+        with self.lock:
+            changed, log = fleets.apply(self.S, self._table_levels(bool(body.get("fresh"))), body.get("edits") or {})
+            backup = self._save_levels(changed, "enemy-fleets")
+        return {"ok": True, "log": log or ["no change"], "backup": backup}
+
+    def balance(self, body):
+        """Game balance page: campaign balance or battle rules"""
+        from deadlock_tools import balance
+        return balance.read(self.S, self._table_levels(bool(body.get("fresh"))), body["page"])
+
+    def save_balance(self, body):
+        from deadlock_tools import balance
+        with self.lock:
+            changed, log = balance.apply(self.S, self._table_levels(bool(body.get("fresh"))), body["page"], body.get("edits") or {})
+            backup = self._save_levels(changed, "balance")
         return {"ok": True, "log": log or ["no change"], "backup": backup}
 
     def squadron_bays(self, body):
@@ -1385,6 +1474,10 @@ class Project:
                     s = db.find(e["ship"]); fld = e["field"]
                     if fld not in s["_off"] or fld in READONLY or not isinstance(s[fld], (int, float)): raise ValueError("%s cannot be edited" % fld)
                     off, code = s["_off"][fld]; kind = SIMPLE.get(code); v = e["value"]
+                    if kind in ("float", "int"):
+                        try: valid = math.isfinite(float(v))
+                        except (TypeError, ValueError): valid = False
+                        if not valid: raise ValueError("%s of %s needs a number" % (fld, e["ship"]))
                     if kind == "float": db.write_float(off, float(v))
                     elif kind == "int":
                         fv = float(v)
@@ -1434,9 +1527,13 @@ class Project:
         argv += ["--dll", self.dll]
         argv += ["-o", self.stage_root] + (["--fresh"] if fresh else [])
         command = tool_cmd("shipdb") + argv
-        r = self.run_staged("levels", command, 900) if t.get("writes") else run_cmd(command, 900)
-        if t.get("writes"): self._view = None
-        output = (r.stdout + r.stderr).replace(self.stage_root, self.work)
+        backup = None
+        if t.get("writes"):
+            r, _files, backup = self.run_staged(("levels",), command, 900, "database-" + tid)
+            self._view = None
+        else:
+            r = run_cmd(command, 900)
+        output = self.tool_output(r) + ("\nBackup of the replaced files: %s\n" % backup if backup else "")
         return {"ok": r.returncode == 0, "output": output[-30000:] if t.get("writes") else output, "cmd": "shipdb " + " ".join(argv)}
 
     # ---- bundles (weapons) ----
@@ -1539,10 +1636,10 @@ class Project:
             bytes.fromhex(key)
             cmd += ["--key", key]
         if mode == "encrypt":
-            r = self.run_staged("bundles", cmd, 300)
+            r, _files, _backup = self.run_staged(("bundles",), cmd, 300, "bundle-encrypt")
         else:
             with self.lock: r = run_cmd(cmd, 300)
-        return {"ok": r.returncode == 0, "output": (r.stdout + r.stderr).replace(self.stage_root, self.work), "cmd": " ".join(cmd[3:])}
+        return {"ok": r.returncode == 0, "output": self.tool_output(r), "cmd": " ".join(cmd[3:])}
 
     def localisation(self, body):
         import tempfile
@@ -1901,17 +1998,17 @@ class Project:
         previous = stypes.members(dst) if fresh and os.path.isfile(dst) else {}
         previous_squadrons = stypes.members(dst, squadron=True) if fresh and os.path.isfile(dst) else {}
         previous_munitions = stypes.members(dst, munition=True) if fresh and os.path.isfile(dst) else {}
-        r = self.run_staged("dll", cmd, 300)
-        output = r.stdout + r.stderr
+        # the repair shortcuts also write key mappings: level3 and resources.assets
+        r, files, _backup = self.run_staged(("dll", "levels") if "--repair-bay-actions" in cmd else ("dll",), cmd, 300, "dll-patch")
+        output = self.tool_output(r)
         if r.returncode == 0 and fresh and os.path.isfile(dst):
             with self.lock:
                 output += self.keep_ship_types(dst, previous, self.stage_dir("dll"), previous_squadrons, previous_munitions)
-        return {"ok": r.returncode == 0, "output": output.replace(self.stage_root, self.work), "dst": dst}
+        return {"ok": r.returncode == 0, "output": output, "dst": dst, "files": files}
 
     def editor_update(self, bundle_path, patches=None):
         """Keep bundle, custom-module DLL, and repair shortcut assets in sync in the work overlay."""
-        import datetime, shutil, tempfile
-        import re
+        import re, shutil
         patches = dict(patches or {})
         bundle_data = wmod.read_bundle(bundle_path)
         if not bundle_data.get("nodes"):
@@ -1936,7 +2033,8 @@ class Project:
         custom_types.update({"CustomSubsystemModifiers", "CustomModuleSubsystems"})
         custom_types.update({"CustomEmpPulseModule", "CustomEmpPulseAction",
                              "CustomTargetedEmpModule", "CustomTargetedEmpAction",
-                             "CustomVortexCrushModule", "CustomVortexCrushAction"})
+                             "CustomVortexCrushModule", "CustomVortexCrushAction",
+                             "CustomMissileScreenModule", "CustomMissileScreenAction"})
         module_count = sum(name in custom_types for name in component_names)
         # These stock prefab types also use hooks from the custom DLL.
         uses_ability_hooks = any(name in component_names for name in ("Jammer", "DeployPlatingModule", "HullRepairModule"))
@@ -1953,6 +2051,12 @@ class Project:
             if patches:
                 return self.dll_patch(patches)
             return {"ok": True, "updated": False, "output": "No custom modules or DLL patches in this bundle."}
+
+        missing = [tool for tool in ("bash", "mcs", "mono") if not shutil.which(tool)]
+        if missing:
+            raise ValueError("This ship needs the custom-module DLL, which cannot be built here because %s %s not installed. "
+                             "Install Mono with its C# compiler and Mono.Cecil 0.11.1 (see the README), then press Save ship again."
+                             % (" and ".join(missing), "is" if len(missing) == 1 else "are"))
 
         levels = self.levels if os.path.isdir(self.levels) else os.path.dirname(self.levels)
         managed_dirs = [os.path.join(levels, "Managed"), os.path.dirname(self.dll)]
@@ -2054,7 +2158,8 @@ class Project:
             extended = any(len(branch["choices"]) > 3 for branch in commanders["subsystems"])
             commander_candidate = self._commander_dll_candidate(
                 transaction_root, False, unlock_ranks, extended, source=candidate,
-                tree_rows={a["id"]: a["treeRow"] for a in commanders["abilities"] if a["treeRow"] is not None}
+                tree_rows={a["id"]: a["treeRow"] for a in commanders["abilities"] if a["treeRow"] is not None},
+                rules={int(k): v for k, v in commanders["rules"].items()}, choice=commanders["captainChoice"]
             )
             if commander_candidate:
                 os.replace(commander_candidate, candidate)
@@ -2069,7 +2174,8 @@ class Project:
         asset_outputs = []
         if shortcut_count:
             from deadlock_tools.repair_shortcuts import update_key_assets
-            update_key_assets(self.levels, key_stage, shortcut_count, managed)
+            # other ships in the work tree may have more repair bays than this one, so never drop existing shortcuts
+            shortcut_count = update_key_assets(self.levels, key_stage, shortcut_count, managed, keep_existing=True)
             for name in ("level3", "resources.assets"):
                 path = os.path.join(key_stage, name)
                 if not os.path.isfile(path):
@@ -2088,39 +2194,14 @@ class Project:
                 asset_outputs.append((preview, target))
 
         dll_target = os.path.join(self.work_paths["dll"], os.path.basename(self.dll))
-        outputs = [(candidate, dll_target)] + asset_outputs
-        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        backup_root = os.path.join(self.backups, "editor-update-" + stamp)
-        promoted = []
+        outputs = []
+        for source, target in [(candidate, dll_target)] + asset_outputs:
+            with open(source, "rb") as stream:
+                outputs.append((stream.read(), target))
         with self.lock:
-            try:
-                for _, target in outputs:
-                    os.makedirs(os.path.dirname(target), exist_ok=True)
-                    if os.path.isfile(target):
-                        backup = self.backup_target(backup_root, target)
-                        os.makedirs(os.path.dirname(backup), exist_ok=True)
-                        shutil.copy2(target, backup)
-                for source, target in outputs:
-                    fd, temporary = tempfile.mkstemp(prefix=".editor-update-", dir=os.path.dirname(target))
-                    os.close(fd)
-                    try:
-                        shutil.copy2(source, temporary)
-                        os.replace(temporary, target)
-                    finally:
-                        if os.path.exists(temporary):
-                            os.unlink(temporary)
-                    promoted.append(target)
-            except BaseException:
-                # Restore the previous work files if promotion was interrupted.
-                for target in reversed(promoted):
-                    backup = os.path.join(backup_root, os.path.relpath(target, self.game_data))
-                    if os.path.isfile(backup):
-                        shutil.copy2(backup, target)
-                    elif os.path.isfile(target):
-                        os.unlink(target)
-                raise
+            backup_root = self._promote(outputs, "editor-update")
         return {"ok": True, "updated": True, "dst": dll_target, "assets": [target for _, target in asset_outputs],
-                "backup": backup_root if os.path.isdir(backup_root) else None,
+                "backup": backup_root,
                 "output": "Built custom modules for %d component(s), %d repair action(s), preserving %d indexed shortcut(s).\n%s" % (module_count, action_count, shortcut_count, logs[-12000:])}
 
     def dll_revert(self, o):
@@ -2129,8 +2210,8 @@ class Project:
         cmd = tool_cmd("dll") + ["revert", self.dll, "--levels", self.levels, "-o", self.stage_root]
         for key, flag in (("max_rank", "--max-rank"), ("command_nodes", "--command-nodes"), ("munition_load", "--munition-load"), ("repair_bay_shortcuts", "--repair-bay-shortcuts")):
             if o.get(key) in (True, "true", 1, "1"): cmd.append(flag)
-        r = self.run_staged("dll", cmd, 300)
-        return {"ok": r.returncode == 0, "output": (r.stdout + r.stderr).replace(self.stage_root, self.work), "dst": dst}
+        r, files, _backup = self.run_staged(("dll", "levels") if "--repair-bay-shortcuts" in cmd else ("dll",), cmd, 300, "dll-revert")
+        return {"ok": r.returncode == 0, "output": self.tool_output(r), "dst": dst, "files": files}
 
 PATH_KEYS = ("levels", "dll", "bundles", "work", "backups")
 STATE = {"cfg": {"levels": "", "dll": "", "bundles": "", "work": config.resolve(config.DEFAULTS["work"]), "backups": ""}, "P": None, "error": ""}
@@ -2207,11 +2288,16 @@ TOOLS = [
      "build": lambda P, v: ["skirmishinfo"]},
     {"id": "setskirmishinfo", "current": "skirmishinfo", "group": "Fleet limits", "title": "Change skirmish fleet size", "writes": True, "help": "Ships per skirmish and multiplayer fleet on PC (stock 10, 1-99). Both players of a multiplayer game need the same value; saved fleets above the limit are deleted on load.",
      "fields": [F("maxShips", "Ships per fleet", "int", "20", "maxShips in level6/7/8/9")], "build": lambda P, v: ["setskirmishinfo", "maxShips", str(v["maxShips"])]},
-    {"id": "fleeticons", "group": "Fleet map icons", "title": "List icon tables", "help": "The war-room icon tables.", "fields": [F("factory", "Icon table", "choice:FleetModelFactory,ProjectionFactory,all", "FleetModelFactory")],
-     "build": lambda P, v: ["fleeticons", "--factory", str(v.get("factory") or "FleetModelFactory")]},
+    {"id": "fleeticons", "group": "Fleet map icons", "title": "List icon tables", "help": "The war-room icon tables: each ship's prefab pointer and, when the shared asset file is in the levels folder, the model's name.",
+     "fields": [F("factory", "Icon table", "choice:FleetModelFactory,ProjectionFactory,all", "FleetModelFactory"), F("json", "JSON output", "bool", False)],
+     "build": lambda P, v: ["fleeticons", "--factory", str(v.get("factory") or "FleetModelFactory")] + _bool_flag(v, "json", "--json")},
     {"id": "fleeticon", "current": "fleeticons", "group": "Fleet map icons", "title": "Copy a fleet icon", "writes": True, "help": "Gives other ships the fleet-map icon of one ship (in every scene that has the table).",
-     "fields": [F("ships", "ships to change (comma separated)"), F("like", "copy the icon of", "ship"), F("factory", "icon table", "choice:FleetModelFactory,ProjectionFactory,all", "FleetModelFactory")],
-     "build": lambda P, v: ["fleeticon", _need(v, "ships", "ships"), _need(v, "like", "icon ship"), "--factory", str(v.get("factory") or "FleetModelFactory")]},
+     "fields": [F("ships", "ships to change (comma separated)"), F("like", "copy the icon of", "ship"), F("factory", "icon table", "choice:FleetModelFactory,ProjectionFactory,all", "FleetModelFactory"),
+                F("add_missing", "create missing entries (copied ships; also missing ShipImageDataTable / ShipFactory rows)", "bool", False),
+                F("bundle_name", "battle bundle name for a new ShipFactory row", "text", "", "only with create missing entries; default: the ship name in lower case without spaces")],
+     "build": lambda P, v: ["fleeticon", _need(v, "ships", "ships"), _need(v, "like", "icon ship"), "--factory", str(v.get("factory") or "FleetModelFactory")]
+                           + _bool_flag(v, "add_missing", "--add-missing")
+                           + (["--bundle-name", str(v["bundle_name"]).strip()] if str(v.get("bundle_name") or "").strip() else [])},
     {"id": "squadrons", "group": "Squadrons", "title": "List squadrons", "help": "Fighter count, hull pool, hull per fighter, loss thresholds (read from sharedassets9.assets).",
      "fields": [F("assets", "sharedassets9.assets", "file", "@assets")], "build": lambda P, v: ["squadrons", "--levels", _need(v, "assets", "assets file")]},
     {"id": "setsquadron", "current": "squadrons", "group": "Squadrons", "title": "Change squadron hull", "writes": True,
@@ -2226,6 +2312,42 @@ def load_cfg():
     """the paths saved in deadlock.json, made absolute"""
     c = config.load()
     return {k: config.resolve(c.get(k, "")) for k in PATH_KEYS}
+
+
+def _commander_tree_body(body):
+    """The editor's unsaved tree state as the dict commander_tree works on."""
+    abilities = body.get("abilities")
+    branches = body.get("branches")
+    if not isinstance(abilities, list) or not isinstance(branches, dict):
+        raise ValueError("send the editor's abilities and branches")
+    names = {str(k): str(v) for k, v in (body.get("branchNames") or {}).items()}
+    commanders = {
+        "abilities": [{"id": int(a["id"]), "name": str(a.get("name", "")), "effect": str(a.get("effect", "")),
+                       "custom": bool(a.get("custom")), "bonus": float(a.get("bonus") or 0),
+                       "unlockRank": int(a["unlockRank"]) if a.get("unlockRank") else None,
+                       "treeRow": int(a["treeRow"]) if a.get("treeRow") else None} for a in abilities],
+        "subsystems": [{"id": int(k), "name": names.get(str(k), "Branch %s" % k), "choices": [int(c) for c in v]}
+                       for k, v in sorted(branches.items(), key=lambda item: int(item[0]))],
+        "rankCount": int(body.get("rankCount") or 10),
+    }
+    known = {a["id"] for a in commanders["abilities"]}
+    rules = ctree.normalize_rules(body.get("rules") or {}, known)
+    return commanders, rules, ctree.normalize_choice(body.get("captainChoice"))
+
+
+def commander_tree_check(body):
+    commanders, rules, choice = _commander_tree_body(body)
+    return {"warnings": ctree.check(commanders, rules, choice)}
+
+
+def commander_tree_tiers(body):
+    commanders, rules, _ = _commander_tree_body(body)
+    bonuses = body.get("bonuses") or None
+    new_abilities, rules, branches, ranks = ctree.make_tiers(
+        commanders, rules, int(body["ability"]), int(body.get("count", 2)),
+        [float(v) for v in bonuses] if bonuses else None, int(body.get("rankStep") or 0), body.get("name") or None)
+    return {"newAbilities": new_abilities, "rules": {str(k): v for k, v in rules.items()},
+            "branches": branches, "unlockRanks": {str(k): v for k, v in ranks.items()}}
 
 
 def configure(cfg, save=True):
@@ -2252,7 +2374,7 @@ def config_info():
     P = STATE["P"]; c = STATE["cfg"]
     return {**c, "backups_effective": P.backups if P else "", "ready": P is not None, "error": STATE["error"], "tables": len(P.table_files) if P else 0,
             "bundle_files": P.bundle_files() if P else [], "base_bundle_files": P.base_bundle_files() if P else [], "bundle_dir": P.bundles if P else c["bundles"],
-            "home": os.path.expanduser("~")}
+            "home": os.path.expanduser("~"), "can_install_launcher": launcher.supported()}
 
 
 def browse(path, files):
@@ -2267,6 +2389,9 @@ def browse(path, files):
     except OSError as e: return {"path": path, "parent": os.path.dirname(path), "entries": [], "error": str(e)}
     up = os.path.dirname(path)
     return {"path": path, "parent": up if up != path else None, "entries": entries[:2000]}
+
+
+READY = threading.Event()                                             # set once the saved paths are loaded (or failed)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2289,6 +2414,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local_only(): return self.send({"error": "forbidden"}, 403)
         try:
             if u.path == "/": return self.send(PAGE, ctype="text/html")
+            if u.path == "/api/instance": return self.send(STATE["instance"])
+            READY.wait()
             if u.path in ("/api/state", "/api/config"): return self.send(config_info())
             if u.path == "/api/browse": return self.send(browse(q.get("path", [""])[0], q.get("files", ["0"])[0] == "1"))
             if u.path == "/api/ships": return self.send(self.need().ships())
@@ -2308,6 +2435,10 @@ class Handler(BaseHTTPRequestHandler):
                 with project.lock:
                     ship = project.ship(q["name"][0], q.get("fresh") == ["1"])
                 return self.send(ship)
+            if u.path == "/api/fleeticons":
+                project = self.need()
+                with project.lock:
+                    return self.send(project.fleet_icons(q.get("factory", ["FleetModelFactory"])[0], q.get("fresh") == ["1"]))
             if u.path == "/api/bundle/form": return self.send(self.need().bundle_form())
             if u.path == "/api/dll/check": return self.send(self.need().dll_check(q.get("fresh") == ["1"]))
             if u.path == "/api/tools": return self.send(self.need().tools())
@@ -2318,7 +2449,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local_only() or "application/json" not in self.headers.get("Content-Type", ""): return self.send({"error": "forbidden"}, 403)
         try:
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            READY.wait()
             if self.path == "/api/config": configure(body); return self.send(config_info())
+            if self.path == "/api/launcher/install": return self.send({"paths": launcher.install()})
+            if self.path == "/api/quit":
+                self.send({"stopped": True})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return
             P = self.need()
             if self.path in ("/api/mods/export", "/api/mods/preview", "/api/mods/import"):
                 from deadlock_tools import modpack
@@ -2332,6 +2469,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/apply": return self.send({"log": P.apply(body["edits"], body.get("fresh", False))})
             if self.path == "/api/ships/clone": return self.send(P.clone_ship(body))
             if self.path == "/api/commanders/save": return self.send(P.save_commanders(body))
+            if self.path == "/api/commanders/check": return self.send(commander_tree_check(body))
+            if self.path == "/api/commanders/tiers": return self.send(commander_tree_tiers(body))
             if self.path == "/api/squadrons/save": return self.send(P.save_squadrons(body))
             if self.path == "/api/squadrons/create": return self.send(P.create_squadron(body))
             if self.path == "/api/squadrons/bays": return self.send(P.squadron_bays(body))
@@ -2340,6 +2479,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/munitions/combat": return self.send(P.munition_combat(body))
             if self.path == "/api/munitions/combat/save": return self.send(P.save_munition_combat(body))
             if self.path == "/api/jamming/save": return self.send(P.save_jamming(body))
+            if self.path == "/api/fleets": return self.send(P.enemy_fleets(body))
+            if self.path == "/api/fleets/save": return self.send(P.save_enemy_fleets(body))
+            if self.path == "/api/balance": return self.send(P.balance(body))
+            if self.path == "/api/balance/save": return self.send(P.save_balance(body))
             if self.path == "/api/allocations/save": return self.send(P.save_allocations(body))
             if self.path == "/api/bays": return self.send(P.bays(body["path"]))
             if self.path == "/api/bays/realign":
@@ -2378,27 +2521,47 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(a):
+    STATE["instance"] = launcher.identity()
+    if a.reuse:
+        url = launcher.find_running(range(a.port, a.port + 20), STATE["instance"])
+        if url:
+            print("ship editor already running at", url)
+            if not a.no_browser: webbrowser.open(url)
+            return
     given = {k: os.path.abspath(v) for k, v in (("levels", a.levels), ("dll", a.dll), ("bundles", a.bundles), ("work", a.work)) if v}
     cfg = {**{k: v for k, v in load_cfg().items() if v}, **given}
     STATE["cfg"].update(cfg)
-    if cfg.get("levels") and cfg.get("dll"):
-        try: configure(cfg, save=bool(given))
-        except ValueError as e: STATE["error"] = str(e); print("could not load the saved paths:", e)
     for port in range(a.port, a.port + 20):
         try: srv = ThreadingHTTPServer(("127.0.0.1", port), Handler); break
         except OSError: continue
     else: raise SystemExit("no free port near %d" % a.port)
-    url = "http://127.0.0.1:%d" % port; P = STATE["P"]
+    url = "http://127.0.0.1:%d" % port
+    # Serve before the slow level load, so a second click finds this editor; API calls wait on READY meanwhile.
+    server = threading.Thread(target=srv.serve_forever, daemon=True); server.start()
+    if not a.no_browser: webbrowser.open(url)
+    try:
+        if cfg.get("levels") and cfg.get("dll"):
+            try: configure(cfg, save=bool(given))
+            except (ValueError, OSError, SystemExit) as e: STATE["error"] = str(e); print("could not load the saved paths:", e)
+    except KeyboardInterrupt:
+        srv.shutdown(); srv.server_close(); print("stopped"); return
+    finally: READY.set()
+    P = STATE["P"]
     print("ship editor running at %s  (%s; Ctrl+C to stop)" % (url, "%d level file(s) hold the ship table" % len(P.table_files) if P else "set the paths in the Settings tab"))
-    if not a.no_browser: threading.Timer(0.5, lambda: webbrowser.open(url)).start()
-    try: srv.serve_forever()
-    except KeyboardInterrupt: print("stopped")
+    try:
+        while server.is_alive(): server.join(1)
+    except KeyboardInterrupt: srv.shutdown()
+    srv.server_close()
+    print("stopped")
 
 
 def main():
     ap = argparse.ArgumentParser(prog="deadlock gui", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("levels", nargs="?"); ap.add_argument("dll", nargs="?")
     ap.add_argument("--bundles"); ap.add_argument("--work"); ap.add_argument("--port", type=int, default=8765); ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--reuse", action="store_true", help="open the editor that is already running, if there is one")
+    ap.add_argument("--install-launcher", action="store_true",
+                    help="add Deadlock Tools to the Linux application menu, to start it with a click, and exit")
     ap.add_argument("--commander-tree-rows", metavar="JSON",
                     help="save a complete ability ID to Captain tree row mapping and exit")
     ap.add_argument("--commander-cross-training", metavar="JSON",
@@ -2408,6 +2571,12 @@ def main():
     argv = sys.argv[1:]
     if argv[:1] == ["gui"]: argv = argv[1:]                       # old form: deadlock_editor.py gui ...
     args = ap.parse_args(argv)
+    if args.install_launcher:
+        try:
+            for path in launcher.install(): print("wrote", path)
+        except (OSError, ValueError) as error:
+            ap.error(str(error))
+        return
     if not (args.commander_tree_rows or args.commander_cross_training or args.commander_posture_discipline):
         serve(args)
         return
@@ -2525,20 +2694,21 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
 .localisation-row{display:flex;gap:12px;width:100%;align-items:baseline;text-align:left;color:var(--ink);background:var(--panel);border:0;border-bottom:1px solid var(--line);padding:8px;cursor:pointer}
 .localisation-row[aria-pressed=true]{background:var(--chg);outline:1px solid var(--accent);outline-offset:-1px}
 .localisation-row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cmd-tree-scroll{max-height:52vh;overflow:auto;padding:18px 4px 8px}.cmd-tree-root{width:max-content;margin:0 auto 18px;padding:10px 28px;border:2px solid var(--accent);border-radius:24px;background:var(--chg);font-weight:700;text-align:center}.cmd-tree-branches{display:grid;grid-template-columns:repeat(7,minmax(155px,1fr));gap:10px;min-width:1160px;position:relative}.cmd-tree-branch{position:relative;border-top:2px solid var(--line);padding:14px 6px 6px;text-align:center}.cmd-tree-branch:before{content:"";position:absolute;left:50%;top:-16px;height:14px;border-left:2px solid var(--line)}.cmd-tree-branch-title{display:block;margin:0 auto 10px;padding:8px 5px;border:1px solid var(--accent);border-radius:8px;background:var(--panel);font-weight:650}.cmd-tree-node{display:block;margin:8px 0;padding:8px 4px;border:1px solid var(--line);border-radius:7px;background:var(--panel);font-size:12px;line-height:1.35}.cmd-tree-node:before{content:"";display:block;width:0;height:10px;border-left:2px solid var(--line);margin:-18px auto 8px}.cmd-tree-node:first-of-type:before{height:12px;margin-top:-20px}.cmd-tree-effect{display:block;color:var(--muted);font-size:10px;overflow-wrap:anywhere}
+.cmd-tree-scroll{max-height:52vh;overflow:auto;padding:18px 4px 8px}.cmd-tree-root{width:max-content;margin:0 auto 18px;padding:10px 28px;border:2px solid var(--accent);border-radius:24px;background:var(--chg);font-weight:700;text-align:center}.cmd-tree-branches{display:grid;grid-template-columns:repeat(7,minmax(155px,1fr));gap:10px;min-width:1160px;position:relative}.cmd-tree-branch{position:relative;border-top:2px solid var(--line);padding:14px 6px 6px;text-align:center}.cmd-tree-branch:before{content:"";position:absolute;left:50%;top:-16px;height:14px;border-left:2px solid var(--line)}.cmd-tree-branch-title{display:block;margin:0 auto 10px;padding:8px 5px;border:1px solid var(--accent);border-radius:8px;background:var(--panel);font-weight:650}.cmd-tree-node{display:block;margin:8px 0;padding:8px 4px;border:1px solid var(--line);border-radius:7px;background:var(--panel);font-size:12px;line-height:1.35}.cmd-tree-node:before{content:"";display:block;width:0;height:10px;border-left:2px solid var(--line);margin:-18px auto 8px}.cmd-tree-node:first-of-type:before{height:12px;margin-top:-20px}.cmd-tree-effect{display:block;color:var(--muted);font-size:10px;overflow-wrap:anywhere}.cmd-tree-rule{color:var(--accent)}.cmd-tree-lines{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}.cmd-tree-lines path{fill:none;stroke-width:1.5}.cmd-tree-lines .req{stroke:var(--accent)}.cmd-tree-lines .excl{stroke:var(--bad);stroke-dasharray:4 3}.cmd-tree-warnings{margin:4px 0 10px;padding-left:18px}.cmd-rule-select{min-height:76px}
 .agreement-table{width:100%;margin-top:8px}.agreement-table th{text-align:left;color:var(--muted);font-weight:600;font-size:12px}.agreement-table td .row{gap:6px;flex-wrap:nowrap}.agreement-table td:nth-child(n+2){white-space:nowrap}.agreement-table td:last-child button{padding:4px 10px}.agreement-scroll{overflow-x:auto}
 .cmd-choice-scroll,.cmd-ability-scroll{max-height:58vh;overflow:auto;padding-right:6px;overscroll-behavior:contain}.cmd-choice-scroll{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;align-items:start}.cmd-ability-scroll{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;align-items:start}
 @media(max-width:770px){.localisation-editor{grid-template-columns:1fr}.localisation-results{max-height:28vh}}
 </style></head><body>
 <header><h1>Deadlock Ship Editor</h1>
-<nav><button data-t="ships" class="on">Ships</button><button data-t="dll">DLL</button><button data-t="commanders">Commanders</button><button data-t="squadrons">Squadrons</button><button data-t="tools">Database</button><button data-t="localisation">Localisation</button><button data-t="armaments">Armaments</button><button data-t="mods">Mods</button><button data-t="settings">Settings</button></nav>
+<nav><button data-t="ships" class="on">Ships</button><button data-t="dll">DLL</button><button data-t="commanders">Commanders</button><button data-t="squadrons">Squadrons</button><button data-t="balance">Game balance</button><button data-t="tools">Database</button><button data-t="localisation">Localisation</button><button data-t="armaments">Armaments</button><button data-t="mods">Mods</button><button data-t="settings">Settings</button></nav>
 <span class="sp"></span><span id="pend" class="hint"></span>
-<label class="hint"><input type="checkbox" id="fresh"> start from the originals</label>
+<label class="hint" title="Shows the original values. The next save starts from the originals and leaves out edits already in the work folder for the files it writes. The box is unticked after that save."><input type="checkbox" id="fresh"> start from the originals</label>
 <button class="sec" id="discard" disabled title="Throw away unsaved ship and bundle edits">Discard changes</button><button class="pri" id="apply" disabled title="Write the level record, bundle and weapon layout edits for this ship to the work tree">Save ship</button></header>
 <main id="tab-ships"><aside id="side"><input id="q" placeholder="Search ships" autocomplete="off"><button class="sec" id="load-bundle">Load bundle…</button><button class="sec" id="copy-ship">Copy and add a ship…</button><button class="sec" id="ship-tools">Ship database tools</button><div id="list"></div></aside><section id="view"><p class="hint">Pick a ship or load a bundle.</p></section></main>
 <section id="tab-dll" hidden style="padding:16px 20px;max-width:980px"></section>
 <section id="tab-commanders" hidden style="padding:16px 20px;max-width:1250px"></section>
 <section id="tab-squadrons" hidden style="padding:16px 20px;max-width:1250px"></section>
+<section id="tab-balance" hidden style="padding:16px 20px;max-width:1250px"></section>
 <section id="tab-tools" hidden style="padding:16px 20px;max-width:1100px"></section>
 <section id="tab-armaments" hidden style="padding:16px 20px;max-width:1250px"></section>
 <section id="tab-localisation" hidden style="padding:16px 20px;max-width:1250px"></section>
@@ -2711,6 +2881,46 @@ function vetCard(d){const v=d.vet,k=key(state.cur,'__vet'),card=el('div',{class:
       r.effects.length?el('button',{class:'sec',onclick:()=>{const cc=get();rankOf(cc,rinfo.rank).effects=[];put(cc)}},'Clear rank effects'):''))}
   card.replaceChildren(...kids)}
  draw();return card}
+// Campaign fleet icon: which FleetModelFactory (or ProjectionFactory) prefab this ship uses. Saved by Save ship
+// through the Database tab's fleeticon tool: shipdb fleeticon SHIP SOURCE --factory F [--add-missing] [--bundle-name B].
+const FLEET_ICON_TABLES={FleetModelFactory:'Campaign map fleet model (FleetModelFactory)',ProjectionFactory:'Hologram projection (ProjectionFactory)',all:'Both tables (all)'};
+function fleetIconCard(d){const ship=d.name,k=key(ship,'__fleeticon'),card=el('div',{class:'card','data-fleet-icon':''});
+ const pend=()=>state.pending[k]?.fleeticon;
+ const same=(a,b)=>String(a||'').toLowerCase()===String(b||'').toLowerCase();
+ let factory=pend()?.factory||'FleetModelFactory',data=null,error='',request=0;
+ const load=async()=>{const mine=++request;data=null;error='';draw();
+  try{const r=await api('/api/fleeticons?factory='+encodeURIComponent(factory)+($('#fresh').checked?'&fresh=1':''));if(mine===request)data=r}
+  catch(e){if(mine===request)error=e.message}
+  if(mine===request&&state.cur===ship)draw()};
+ const put=p=>{if(!p||!p.like||same(p.like,ship))delete state.pending[k];else state.pending[k]={ship,fleeticon:p};updPend();draw()};
+ const model=e=>e.model||('file '+e.prefab[0]+' path '+e.prefab[1]);
+ function draw(){
+  const kids=[el('h3',{},'Campaign fleet icon'),el('p',{class:'hint'},'The model the campaign map shows for a fleet led by this ship (the fleet’s first ship): FleetModelFactory in level5 and level85. Pick another ship to give this ship that ship’s model; Save ship writes it to the work folder. Copied ships start with the donor’s icon, and vanilla Mercury and Valkyrie use the generic Cylon Fleet model.')];
+  const tableSel=el('select',{'data-fleet-icon-table':'',onchange:e=>{factory=e.target.value;const p=pend();if(p)put({...p,factory});load()}},Object.entries(FLEET_ICON_TABLES).map(([v,t])=>el('option',{value:v,selected:v===factory},t)));
+  kids.push(el('div',{class:'grid'},el('label',{class:'f'},'Icon table (--factory)',tableSel)));
+  if(error){kids.push(el('p',{class:'msg-bad'},error));card.replaceChildren(...kids);return}
+  if(!data){kids.push(el('p',{class:'hint'},'Reading the icon tables…'));card.replaceChildren(...kids);return}
+  if(!data.tables.length){kids.push(el('p',{class:'hint'},'No level file has this table.'));card.replaceChildren(...kids);return}
+  for(const t of data.tables){const e=t.entries.find(x=>same(x.ship,ship));
+   const shared=e?t.entries.filter(x=>x!==e&&x.ship&&x.prefab[0]===e.prefab[0]&&x.prefab[1]===e.prefab[1]).map(x=>x.ship):[];
+   kids.push(el('div',{class:'ro','data-fleet-icon-current':t.file+' '+t.factory},el('span',{class:'hint'},t.file+' · '+t.factory+': '),
+    e?model(e)+(shared.length?' (shared with '+shared.slice(0,6).join(', ')+(shared.length>6?' and '+(shared.length-6)+' more':'')+')':' (only this ship)'):'no entry'))}
+  const missing=data.tables.filter(t=>!t.entries.some(x=>same(x.ship,ship))).map(t=>t.file+' '+t.factory);
+  const donors=new Map();
+  for(const t of data.tables)for(const e of t.entries)if(e.ship&&!same(e.ship,ship)&&!donors.has(e.ship.toLowerCase()))donors.set(e.ship.toLowerCase(),{ship:e.ship,model:model(e)});
+  const p=pend();
+  const sel=el('select',{'data-fleet-icon-source':'',onchange:e=>put(e.target.value?{like:e.target.value,factory,add_missing:missing.length>0||!!pend()?.add_missing,bundle_name:pend()?.bundle_name||''}:null)},
+   el('option',{value:''},'Keep the current icon'),
+   ...[...donors.values()].sort((a,b)=>a.ship.localeCompare(b.ship)).map(x=>el('option',{value:x.ship,selected:same(p?.like,x.ship)},x.ship+' — '+x.model)));
+  if(p)sel.classList.add('chg');
+  kids.push(el('div',{class:'grid'},el('label',{class:'f'},'Use the icon of (SOURCE)',sel,el('span',{class:'orig'},p?'was the current icon':''))));
+  const add=el('input',{type:'checkbox','data-fleet-icon-add-missing':'',checked:!!p?.add_missing,disabled:!p,onchange:e=>put({...pend(),add_missing:e.target.checked})});
+  kids.push(el('label',{class:'f chk'},add,'Create missing entries (--add-missing; also adds missing ShipImageDataTable and ShipFactory rows)'));
+  if(missing.length)kids.push(el('p',{class:p&&!p.add_missing?'msg-bad':'hint'},'This ship has no entry in '+missing.join(', ')+'. Tick Create missing entries, or the save skips those tables.'));
+  if(p?.add_missing)kids.push(el('div',{class:'grid'},el('label',{class:'f'},'Battle bundle name for a new ShipFactory row (--bundle-name)',
+   el('input',{type:'text','data-fleet-icon-bundle-name':'',value:p.bundle_name||'',placeholder:ship.toLowerCase().replace(/\s+/g,''),onchange:e=>put({...pend(),bundle_name:e.target.value.trim()})}))));
+  card.replaceChildren(...kids)}
+ draw();load();return card}
 function renderShip(){const d=state.data;if(!d)return;const by={};d.fields.forEach(f=>by[f.name]=f);const used=new Set();const view=$('#view'),v=el('div');
  if(activeBundle?.ship!==d.name)activeBundle=shipBundleFields(d.name);
  const bundle=activeBundle;
@@ -2730,6 +2940,7 @@ function renderShip(){const d=state.data;if(!d)return;const by={};d.fields.forEa
  if(rest.length)v.append(el('div',{class:'card'},el('h3',{},'Other editable fields'),el('div',{class:'grid'},rest.map(fieldInput))));
  v.append(el('div',{class:'card'},el('h3',{},'Advantages & penalties'),el('div',{class:'ro'},'Advantages: '+(d.advantages.join(', ')||'none')),el('div',{class:'ro'},'Penalties: '+(d.penalties.join(', ')||'none')),el('p',{class:'hint'},'Advantages and penalties are read only for now (shipdb edits veterancy in the same way).')));
  v.append(researchCard(d));
+ v.append(fleetIconCard(d));
  v.append(vetCard(d));
  v.append(el('div',{class:'card'},el('h3',{},'Read-only fields'),el('div',{class:'grid'},ro.map(f=>el('div',{class:'ro'},el('span',{class:'hint'},f.name+': '),f.value)))));
  shipEditorTabs(view,bundle,v);
@@ -2801,10 +3012,12 @@ $('#discard').onclick=()=>{state.pending={};state.saveStatus=null;if(state.data)
 // The one save for the Ships tab: level record edits, bundle prefab fields, bundle options and the weapon layout.
 async function saveShip(){
  if(savingShip)return;
- const b=$('#apply'),pend=$('#pend'),bundle=activeBundle,edits=Object.values(state.pending);
+ const b=$('#apply'),pend=$('#pend'),bundle=activeBundle,allEdits=Object.values(state.pending);
+ const edits=allEdits.filter(edit=>!edit.fleeticon),iconEdits=allEdits.filter(edit=>edit.fleeticon);
  const fresh=$('#fresh').checked;
  const say=(text,cls='hint')=>{state.saveStatus=cls==='hint'?null:{text,cls};pend.className=cls;pend.textContent=text;if(bundle?.message){bundle.message.className=cls;bundle.message.textContent=text}};
- let bundleSaved=null,levelSaved=false,dllUpdated=false,changes;
+ let bundleSaved=null,levelSaved=false,iconsSaved=0,dllUpdated=false,changes;
+ // The DLL build runs last: it needs outside tools, and its failure must not hold back the level data.
  const updateBundle=async file=>{
    say('Updating the custom-module DLL and UI assets…');
    const update=await api('/api/editor/update',{bundle:file,patches:pendingBundleUpdates.get(file)});
@@ -2815,6 +3028,8 @@ async function saveShip(){
    dllUpdated=update.updated;
  };
  try{changes=shipBundleChanges(bundle,true)}catch(e){say(e.message,'msg-bad');return}
+ const blank=edits.find(edit=>Number.isNaN(edit.value));
+ if(blank){say('Enter a number for '+blank.field+' of '+blank.ship+'. Nothing was saved.','msg-bad');return}
  const writesBundle=changes.count>0;
  if(writesBundle&&!bundle.currentFile){say('Choose a bundle file before saving bundle changes.','msg-bad');return}
  const overwrite=writesBundle&&bundle.overwriteBox?.checked;
@@ -2822,7 +3037,6 @@ async function saveShip(){
  savingShip=true;
  b.disabled=$('#discard').disabled=true;
  try{
-  if(pendingBundleUpdates.has(bundle?.currentFile))await updateBundle(bundle.currentFile);
   if(writesBundle){
    say('Checking bundle requirements…');
    const patches=await bundlePatchOptions(changes.options);
@@ -2832,29 +3046,42 @@ async function saveShip(){
    bundle.output.textContent=result.cmd+'\n\n'+result.output;bundle.output.hidden=false;
    if(!result.ok)throw new Error('The bundle tool reported an error (see the output under Saving the bundle).');
    bundleSaved=result;
-   pendingBundleUpdates.set(result.dst,patches);
+   const waiting=pendingBundleUpdates.get(bundle.currentFile);
+   pendingBundleUpdates.delete(bundle.currentFile);
+   pendingBundleUpdates.set(result.dst,{...waiting,...patches});
    bundle.activatePath(result.dst,true);
    bundle.layout.refresh();
-   await updateBundle(result.dst);
   }
   if(edits.length){
    say('Saving the level data…');
    await api('/api/apply',{edits,fresh});
-   levelSaved=true;
+   levelSaved=true;originalsUsed();
    for(const [id,edit] of Object.entries(state.pending))if(edits.includes(edit))delete state.pending[id];
   }
+  for(const edit of iconEdits){
+   say('Saving the fleet icon of '+edit.ship+'…');
+   const icon=edit.fleeticon;
+   // After a level or icon save the work tree already holds this save's edits, so never start again from the originals.
+   const result=await api('/api/tools/run',{id:'fleeticon',values:{ships:edit.ship,like:icon.like,factory:icon.factory,add_missing:!!icon.add_missing,bundle_name:icon.bundle_name||''},fresh:fresh&&!levelSaved&&!iconsSaved});
+   if(!result.ok)throw new Error('Fleet icon: '+(result.output||'').trim().split('\n').slice(-3).join(' '));
+   iconsSaved++;originalsUsed();
+   for(const [id,pending] of Object.entries(state.pending))if(pending===edit)delete state.pending[id];
+  }
+  if(pendingBundleUpdates.has(bundle?.currentFile))await updateBundle(bundle.currentFile);
   await loadShips();if(state.cur)await openShip(state.cur);
   const parts=[];
   if(levelSaved)parts.push('level data ('+edits.length+' change'+(edits.length>1?'s':'')+')');
+  if(iconsSaved)parts.push('fleet icon'+(iconsSaved>1?'s ('+iconsSaved+')':''));
   if(bundleSaved)parts.push('bundle '+bundleSaved.dst.split(/[\\/]/).pop()+(overwrite?' (over the opened file; backup made)':''));
   if(dllUpdated||!parts.length)parts.push('DLL/UI update');
   say('Saved '+parts.join(', ')+(overwrite?'.':' to the work folder.'),'msg-ok');
  }catch(e){
-  say((bundleSaved?'Bundle saved. ':'')+(levelSaved?'Level data saved. ':'')+e.message,'msg-bad');
+  if(levelSaved||iconsSaved)try{await loadShips();if(state.cur)await openShip(state.cur)}catch{}
+  say((bundleSaved?'Bundle saved. ':'')+(levelSaved?'Level data saved. ':'')+(iconsSaved?'Fleet icon saved. ':'')+e.message,'msg-bad');
  }finally{savingShip=false;updPend()}
 }
 $('#apply').onclick=saveShip;
-document.querySelectorAll('header nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('header nav button').forEach(x=>x.classList.toggle('on',x===b));for(const id of ['#pend','#apply','#discard'])$(id).hidden=b.dataset.t!=='ships';for(const t of ['ships','dll','commanders','squadrons','tools','localisation','armaments','mods','settings'])$('#tab-'+t).hidden=t!==b.dataset.t;if(b.dataset.t==='dll')loadDll();if(b.dataset.t==='commanders')loadCommanders();if(b.dataset.t==='squadrons')loadSquadrons();if(b.dataset.t==='tools')loadTools();if(b.dataset.t==='localisation')loadLocalisation();if(b.dataset.t==='armaments')loadArmaments();if(b.dataset.t==='mods')loadMods();if(b.dataset.t==='settings')loadSettings()});
+document.querySelectorAll('header nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('header nav button').forEach(x=>x.classList.toggle('on',x===b));for(const id of ['#pend','#apply','#discard'])$(id).hidden=b.dataset.t!=='ships';for(const t of ['ships','dll','commanders','squadrons','balance','tools','localisation','armaments','mods','settings'])$('#tab-'+t).hidden=t!==b.dataset.t;if(b.dataset.t==='dll')loadDll();if(b.dataset.t==='commanders')loadCommanders();if(b.dataset.t==='squadrons')loadSquadrons();if(b.dataset.t==='balance')loadFleets();if(b.dataset.t==='tools')loadTools();if(b.dataset.t==='localisation')loadLocalisation();if(b.dataset.t==='armaments')loadArmaments();if(b.dataset.t==='mods')loadMods();if(b.dataset.t==='settings')loadSettings()});
 let bundleForm;
 let activeBundle;
 const openedBundles=new Map();
@@ -3404,7 +3631,8 @@ function loadBundleTools(bundle,bundleOptions,initialFile=''){
    custom_instant_plating:'CustomInstantPlatingModule',
    custom_emp_pulse:'CustomEmpPulseModule',
    custom_targeted_emp:'CustomTargetedEmpModule',
-   custom_vortex_crush:'CustomVortexCrushModule'
+   custom_vortex_crush:'CustomVortexCrushModule',
+   custom_missile_screen:'CustomMissileScreenModule'
  };
  function showModuleStatus(input){
    const status=input.closest('label').querySelector('[data-module-status]');
@@ -3462,7 +3690,14 @@ function loadBundleTools(bundle,bundleOptions,initialFile=''){
        defaultArmourFront:'Front',defaultArmourRear:'Rear',
        defaultArmourLeft:'Port',defaultArmourRight:'Starboard',defaultArmourTop:'Top',defaultArmourBottom:'Bottom'};
      const modifierFields=result.modifier_fields||[];
-     const fieldLabels={'CustomVortexCrushModule.hullOverflowPercent':'Hull damage from armour overflow (%)','CustomVortexCrushModule.friendlyFire':'Friendly fire','CustomVortexCrushModule.radius':'Pull and collapse radius','CustomVortexCrushModule.pullPerTick':'Capital pull per movement tick','CustomVortexCrushModule.squadronPullMultiplier':'Squadron pull multiplier','CustomVortexCrushModule.collapseDamage':'Maximum collapse armour damage','CustomVortexCrushModule.cooldownTurns':'Cooldown (battle turns)','CustomVortexCrushModule.targetRange':'Map targeting range (units)',armourDronesPerTick:'Armour drones replenished per battle tick',hullDronesPerTick:'Hull drones replenished per battle tick',resupplyHullRepairDrones:'Resupply Hull Repair Drones',resupplyArmourRepairDrones:'Resupply Armour Repair Drones',repairArmour:'Repair armour instead of hull',droneStack:'Drone capacity',droneSalvo:'Drones per launch',droneRepairRate:'Drone repair rate',droneLifetime:'Drone lifetime',launchDelayTicks:'Launch delay (ticks)','Jammer.jamRange':'Jam range','Jammer.jamMissileChance':'Chance to jam each missile (0-1)','CustomInstantPlatingModule.cooldownTurns':'Cooldown (battle turns)','CustomInstantPlatingModule.activationDelayTicks':'Activation delay after turn starts (ticks)','CustomEmpPulseModule.cooldownTurns':'Cooldown (battle turns)','CustomEmpPulseModule.detonationDelayTicks':'Activation delay after turn starts (ticks)','CustomEmpPulseModule.range':'EMP range (units)','CustomEmpPulseModule.subsystemDamage':'Subsystem maximum health reduced','CustomEmpPulseModule.recoveryTicks':'Subsystem recovery (ticks)','CustomEmpPulseModule.disableSquadronTicks':'Fighter stun duration (ticks)','CustomEmpPulseModule.fighterEvadeDebuffTicks':'Fighter evade debuff duration (ticks)','CustomTargetedEmpModule.range':'EMP blast radius (units)','CustomTargetedEmpModule.detonationDelayTicks':'Activation delay after turn starts (ticks)','CustomTargetedEmpModule.subsystemDamage':'Subsystem maximum health reduced','CustomTargetedEmpModule.recoveryTicks':'Subsystem recovery (ticks)','CustomTargetedEmpModule.disableSquadronTicks':'Fighter stun duration (ticks)','CustomTargetedEmpModule.fighterEvadeDebuffTicks':'Fighter evade debuff duration (ticks)','CustomTargetedEmpModule.chargesPerCooldown':'Charges per turn','CustomTargetedEmpModule.burstIntervalTicks':'Ticks between separate bursts','CustomTargetedEmpModule.targetRange':'Map targeting range (units)',baseRate:'Armour repair per tick, per facing',modifierRate:'Crew bonus weight',modifierField:'Crew bonus to use',
+     const fieldLabels={
+       'CustomMissileScreenModule.width':'Screen width (units)',
+       'CustomMissileScreenModule.height':'Screen height (units)',
+       'CustomMissileScreenModule.offset':'Distance from ship centre (units)',
+       'CustomMissileScreenModule.capacity':'Interceptions per activation',
+       'CustomMissileScreenModule.durationTurns':'Duration (battle turns)',
+       'CustomMissileScreenModule.munitionType':'Munition ID (−1 for all)',
+       'CustomVortexCrushModule.hullOverflowPercent':'Hull damage from armour overflow (%)','CustomVortexCrushModule.friendlyFire':'Friendly fire','CustomVortexCrushModule.radius':'Pull and collapse radius','CustomVortexCrushModule.pullPerTick':'Capital pull per movement tick','CustomVortexCrushModule.squadronPullMultiplier':'Squadron pull multiplier','CustomVortexCrushModule.collapseDamage':'Maximum collapse armour damage','CustomVortexCrushModule.cooldownTurns':'Cooldown (battle turns)','CustomVortexCrushModule.targetRange':'Map targeting range (units)',armourDronesPerTick:'Armour drones replenished per battle tick',hullDronesPerTick:'Hull drones replenished per battle tick',resupplyHullRepairDrones:'Resupply Hull Repair Drones',resupplyArmourRepairDrones:'Resupply Armour Repair Drones',repairArmour:'Repair armour instead of hull',droneStack:'Drone capacity',droneSalvo:'Drones per launch',droneRepairRate:'Drone repair rate',droneLifetime:'Drone lifetime',launchDelayTicks:'Launch delay (ticks)','Jammer.jamRange':'Jam range','Jammer.jamMissileChance':'Chance to jam each missile (0-1)','CustomInstantPlatingModule.cooldownTurns':'Cooldown (battle turns)','CustomInstantPlatingModule.activationDelayTicks':'Activation delay after turn starts (ticks)','CustomEmpPulseModule.cooldownTurns':'Cooldown (battle turns)','CustomEmpPulseModule.detonationDelayTicks':'Activation delay after turn starts (ticks)','CustomEmpPulseModule.range':'EMP range (units)','CustomEmpPulseModule.subsystemDamage':'Subsystem maximum health reduced','CustomEmpPulseModule.recoveryTicks':'Subsystem recovery (ticks)','CustomEmpPulseModule.disableSquadronTicks':'Fighter stun duration (ticks)','CustomEmpPulseModule.fighterEvadeDebuffTicks':'Fighter evade debuff duration (ticks)','CustomTargetedEmpModule.range':'EMP blast radius (units)','CustomTargetedEmpModule.detonationDelayTicks':'Activation delay after turn starts (ticks)','CustomTargetedEmpModule.subsystemDamage':'Subsystem maximum health reduced','CustomTargetedEmpModule.recoveryTicks':'Subsystem recovery (ticks)','CustomTargetedEmpModule.disableSquadronTicks':'Fighter stun duration (ticks)','CustomTargetedEmpModule.fighterEvadeDebuffTicks':'Fighter evade debuff duration (ticks)','CustomTargetedEmpModule.chargesPerCooldown':'Charges per turn','CustomTargetedEmpModule.burstIntervalTicks':'Ticks between separate bursts','CustomTargetedEmpModule.targetRange':'Map targeting range (units)',baseRate:'Armour repair per tick, per facing',modifierRate:'Crew bonus weight',modifierField:'Crew bonus to use',
        baseTicksPerReplacement:'Base ticks to replace one squadron',basePlatingPerTick:'Deploy Plating reserve per battle tick',
        capacityMultiplier:'Magazine capacity multiplier','MunitionResupplyRange.Min':'Damaged Armory work rate (%)',
        'MunitionResupplyRange.Max':'Full Armory work rate (%)',portPlating:'Port plating per use',
@@ -3549,6 +3784,7 @@ function loadBundleTools(bundle,bundleOptions,initialFile=''){
          else if(['CustomInstantPlatingModule.activationDelayTicks','CustomEmpPulseModule.detonationDelayTicks','CustomTargetedEmpModule.detonationDelayTicks'].includes(field.key)){input.min=0;input.max=99999}
          else if(['CustomEmpPulseModule.range','CustomTargetedEmpModule.range','CustomTargetedEmpModule.targetRange'].includes(field.key))input.min=0;
          else if(['CustomEmpPulseModule.subsystemDamage','CustomEmpPulseModule.recoveryTicks','CustomEmpPulseModule.fighterEvadeDebuffTicks','CustomTargetedEmpModule.subsystemDamage','CustomTargetedEmpModule.recoveryTicks','CustomTargetedEmpModule.fighterEvadeDebuffTicks'].includes(field.key))input.min=0;
+         else if(script==='CustomMissileScreenModule')input.min=name==='munitionType'?-1:field.kind==='int'?1:0;
          else if(field.key==='CustomVortexCrushModule.hullOverflowPercent'){input.min=0;input.max=100}
          else if(field.key==='CustomTargetedEmpModule.chargesPerCooldown'){input.min=1;input.max=16}
          else if(field.key==='CustomTargetedEmpModule.burstIntervalTicks'){input.min=1;input.max=99999}
@@ -3825,7 +4061,7 @@ function loadBundleTools(bundle,bundleOptions,initialFile=''){
     sections.append(el('div',{class:'card'},el('h3',{},group==='Output'?'Bundle output':group),grid));
   }
  }
- const actionsAbilityFlags=new Set(['mini_jump','augury','stealth','jamming','targeted_resupply','deploy_plating','hull_repair_drones','armour_repair_drones','coordinated_reload','machine_learning_matrix','rspam','technical_support','marine_reinforcement','custom_instant_plating','custom_emp_pulse','custom_targeted_emp','custom_vortex_crush']);
+ const actionsAbilityFlags=new Set(['mini_jump','augury','stealth','jamming','targeted_resupply','deploy_plating','hull_repair_drones','armour_repair_drones','coordinated_reload','machine_learning_matrix','rspam','technical_support','marine_reinforcement','custom_instant_plating','custom_emp_pulse','custom_targeted_emp','custom_vortex_crush','custom_missile_screen']);
  bundle.sections.addEventListener('change',event=>{
    if(Object.hasOwn(customModuleScripts,event.target.dataset.d))showModuleStatus(event.target);
    if(!actionsAbilityFlags.has(event.target.dataset.d))return;
@@ -4188,13 +4424,14 @@ async function loadDll(){const box=$('#tab-dll');if(!state.info.ready){box.repla
    el('div',{class:'row',style:'margin-top:10px'},el('button',{class:'sec',id:'rgo',onclick:revertDll},'Revert ticked patches'),el('span',{id:'rmsg',class:'hint'}))),el('pre',{id:'dout',hidden:true}))}
  try{const r=await api('/api/dll/check'+($('#d_fresh').checked?'?fresh=1':''));$('#dchk').textContent=r.output+'\n(source: '+r.source+')'}catch(e){$('#dchk').textContent=e.message}}
 function mechanicsDllCard(){
- const refit=el('input',{type:'checkbox'}),drones=el('input',{type:'checkbox'}),magazine=el('input',{type:'checkbox'});
+ const refit=el('input',{type:'checkbox'}),drones=el('input',{type:'checkbox'}),magazine=el('input',{type:'checkbox'}),perf=el('input',{type:'checkbox'});
  const turns=el('input',{type:'number',min:0,max:99,step:1,required:true});
+ const replay=el('input',{type:'number',min:1,max:10,step:1,required:true});
  const status=el('span',{class:'hint'}),save=el('button',{class:'pri',disabled:true},'Save mechanics');
- const update=r=>{refit.checked=r.campaign_refit;turns.value=r.campaign_refit_turns;drones.checked=r.drone_self_targeting;magazine.checked=r.magazine_loadout_display};
+ const update=r=>{refit.checked=r.campaign_refit;turns.value=r.campaign_refit_turns;drones.checked=r.drone_self_targeting;magazine.checked=r.magazine_loadout_display;perf.checked=r.performance_log;replay.value=r.replay_preloaded_rounds};
  api('/api/dll/mechanics',{}).then(r=>{update(r);save.disabled=false}).catch(e=>{status.textContent=e.message});
- save.onclick=async()=>{if(!turns.reportValidity())return;save.disabled=true;try{
-   update(await api('/api/dll/mechanics/save',{campaign_refit:refit.checked,campaign_refit_turns:turns.valueAsNumber,drone_self_targeting:drones.checked,magazine_loadout_display:magazine.checked}));
+ save.onclick=async()=>{if(!turns.reportValidity()||!replay.reportValidity())return;save.disabled=true;try{
+   update(await api('/api/dll/mechanics/save',{campaign_refit:refit.checked,campaign_refit_turns:turns.valueAsNumber,drone_self_targeting:drones.checked,magazine_loadout_display:magazine.checked,performance_log:perf.checked,replay_preloaded_rounds:replay.valueAsNumber}));
    status.textContent='Saved. Restart the game after installing the settings.';
  }catch(e){status.textContent=e.message}finally{save.disabled=false}};
  return el('div',{class:'card'},el('h3',{},'Mechanics'),
@@ -4202,6 +4439,8 @@ function mechanicsDllCard(){
    el('label',{class:'f'},'Refit downtime in campaign turns (0 for immediate)',turns),
    el('label',{class:'f chk'},drones,'Allow drones to target their own ship'),
    el('label',{class:'f chk'},magazine,'Show expanded magazine capacity in the munition picker'),
+   el('label',{class:'f chk',title:'One CSV file per battle, with a row per phase and round'},perf,'Log battle timings (deadlock-performance-*.csv beside the game log)'),
+   el('label',{class:'f',title:'The game keeps 4. Fewer uses less memory in long battles; older rounds reload from disk when you rewatch them'},'Replay rounds kept in memory (1–10)',replay),
    el('div',{class:'row'},save,status));
 }
 function skirmishDllCard(){
@@ -4223,11 +4462,14 @@ function skirmishDllCard(){
    el('label',{class:'f',title:'dll patch --campaign-ships N'},'Capital ships per campaign fleet',campaign,el('span',{class:'orig'},'Ships a campaign fleet takes into battle, besides its one support ship (stock 7). Blank uses the level data. The single support slot is built into the game and cannot be raised here.'))),
   note,el('div',{class:'row'},el('button',{class:'pri',onclick:()=>save(false)},'Save fleet limits'),el('button',{class:'sec',title:'dll revert --skirmish-ships --fleet-caps --campaign-ships',onclick:()=>save(true)},'Reset to defaults'),msg));
 }
-async function patchDll(){$('#dgo').disabled=true;try{const r=await api('/api/dll/patch',{repair_bay_actions:$('#d_repair_actions').value,munition_load:$('#d_mun').checked,fresh:$('#d_fresh').checked});$('#dout').hidden=false;$('#dout').textContent=r.output;$('#dmsg').textContent=r.ok?'written to '+r.dst+' and work-tree key mapping assets':'failed';$('#dmsg').className=r.ok?'msg-ok':'msg-bad';if(r.ok)$('#d_fresh').checked=false;loadDll()}catch(e){$('#dmsg').textContent=e.message;$('#dmsg').className='msg-bad'}$('#dgo').disabled=false}
+const writtenFiles=r=>r.files.length?'written to the work folder: '+r.files.map(file=>file.split(/[\\/]/).pop()).join(', '):'nothing changed';
+async function patchDll(){$('#dgo').disabled=true;try{const r=await api('/api/dll/patch',{repair_bay_actions:$('#d_repair_actions').value,munition_load:$('#d_mun').checked,fresh:$('#d_fresh').checked});$('#dout').hidden=false;$('#dout').textContent=r.output;$('#dmsg').textContent=r.ok?writtenFiles(r):'failed';$('#dmsg').className=r.ok?'msg-ok':'msg-bad';if(r.ok)$('#d_fresh').checked=false;loadDll()}catch(e){$('#dmsg').textContent=e.message;$('#dmsg').className='msg-bad'}$('#dgo').disabled=false}
 
 const joinPath=(a,b)=>a.endsWith('/')?a+b:a+'/'+b;
 function showTab(t){document.querySelector('header nav button[data-t='+t+']').click()}
 $('#ship-tools').onclick=()=>{state.toolGroup='Ships';delete $('#tab-tools').dataset.ok;showTab('tools')};
+// A save that started from the originals is now in the work folder. Untick the box, or the next save would drop it.
+function originalsUsed(){$('#fresh').checked=false}
 $('#fresh').addEventListener('change',()=>{
  if(state.cur)openShip(state.cur);
  $('#refresh-current')?.click();
@@ -4245,7 +4487,7 @@ function pickPath({files=false,start='',title='Choose'}){return new Promise(res=
  pth.addEventListener('keydown',e=>{if(e.key==='Enter')go(pth.value)});
  dlg.append(el('h3',{},title),el('div',{class:'row'},pth,el('button',{class:'sec',onclick:()=>go(pth.value)},'Go')),list,
   el('div',{class:'row'},files?'':el('button',{class:'pri',onclick:()=>done(cur)},'Use this folder'),el('button',{class:'sec',onclick:()=>done(null)},'Cancel'),files?el('span',{class:'hint'},'Click a file to choose it.'):''));
- back.append(dlg);back.addEventListener('mousedown',e=>{if(e.target===back)done(null)});document.body.append(back);go(start||state.info.home)})}async function revertDll(){const m=$('#rmsg');if(!$('#r_mun').checked&&!$('#r_repair_key').checked){m.className='msg-bad';m.textContent='Tick the patches to revert. Commander rank and nodes are reverted on the Commanders tab.';return}$('#rgo').disabled=true;try{const r=await api('/api/dll/revert',{munition_load:$('#r_mun').checked,repair_bay_shortcuts:$('#r_repair_key').checked});$('#dout').hidden=false;$('#dout').textContent=r.output;m.textContent=r.ok?'written to '+r.dst:'failed';m.className=r.ok?'msg-ok':'msg-bad';loadDll()}catch(e){m.textContent=e.message;m.className='msg-bad'}$('#rgo').disabled=false}
+ back.append(dlg);back.addEventListener('mousedown',e=>{if(e.target===back)done(null)});document.body.append(back);go(start||state.info.home)})}async function revertDll(){const m=$('#rmsg');if(!$('#r_mun').checked&&!$('#r_repair_key').checked){m.className='msg-bad';m.textContent='Tick the patches to revert. Commander rank and nodes are reverted on the Commanders tab.';return}$('#rgo').disabled=true;try{const r=await api('/api/dll/revert',{munition_load:$('#r_mun').checked,repair_bay_shortcuts:$('#r_repair_key').checked});$('#dout').hidden=false;$('#dout').textContent=r.output;m.textContent=r.ok?writtenFiles(r):'failed';m.className=r.ok?'msg-ok':'msg-bad';loadDll()}catch(e){m.textContent=e.message;m.className='msg-bad'}$('#rgo').disabled=false}
 
 let localisationEditor;
 function loadLocalisation(ship=''){
@@ -4507,7 +4749,20 @@ function loadSettings(){const box=$('#tab-settings'),I=state.info;
   row('s_dll','Default game DLL file','Choose Assembly-CSharp.dll wherever it is installed. Edited DLL copies go into the work tree under BSG_Data/Managed/.',I.dll,true),
   row('s_backups','Backups folder','Copies of files the editor replaces. Leave empty for a work-backups folder beside the work folder. It must be outside the work folder, which is merged into the game.',I.backups,false),
   row('s_work','Work folder','Keeps your edits in a merge-ready tree: BSG_Data/ level files, StreamingAssets/ ship bundles, and Managed/Assembly-CSharp.dll. Decrypted scratch files stay in a hidden tool folder.',I.work,false),
-  el('div',{class:'row'},el('button',{class:'pri',id:'s_save',onclick:saveSettings},'Save and load'),el('span',{id:'s_msg',class:I.error?'msg-bad':'hint'},I.error||'')))}
+  el('div',{class:'row'},el('button',{class:'pri',id:'s_save',onclick:saveSettings},'Save and load'),el('span',{id:'s_msg',class:I.error?'msg-bad':'hint'},I.error||'')),
+  el('div',{class:'card'},el('h3',{},'Application'),
+   el('p',{class:'hint'},'The editor keeps running after you close this tab. Quit it here when you are done.'),
+   el('div',{class:'row'},
+    I.can_install_launcher?el('button',{class:'sec',id:'s_launcher',onclick:installLauncher},'Add to application menu'):'',
+    el('button',{class:'sec',id:'s_quit',onclick:quitEditor},'Quit editor'),el('span',{id:'s_app_msg',class:'hint',role:'status'}))))}
+async function installLauncher(){const m=$('#s_app_msg');m.className='hint';
+ try{const r=await api('/api/launcher/install',{});m.className='msg-ok';m.textContent='Added Deadlock Tools to the application menu: '+r.paths.join(', ')}
+ catch(e){m.className='msg-bad';m.textContent=e.message}}
+async function quitEditor(){const m=$('#s_app_msg');
+ if(savingShip){m.className='msg-bad';m.textContent='Wait for the ship save to finish before quitting.';return}
+ if(!confirm('Quit the editor? Changes you have not saved are lost.'))return;
+ try{await api('/api/quit',{});document.body.replaceChildren(el('p',{style:'padding:40px'},'The editor has stopped. You can close this tab.'))}
+ catch(e){m.className='msg-bad';m.textContent=e.message}}
 async function saveSettings(){const m=$('#s_msg');$('#s_save').disabled=true;m.className='hint';m.textContent='loading the level data (about 15 seconds)...';
  try{state.info=await api('/api/config',{levels:$('#s_levels').value,dll:$('#s_dll').value,bundles:$('#s_bundles').value,work:$('#s_work').value,backups:$('#s_backups').value});bundleForm=undefined;localisationEditor=undefined;delete $('#tab-armaments').dataset.ready;
   shipRequest++;activeBundle=undefined;openedBundles.clear();state.pending={};state.cur=null;state.data=null;$('#view').replaceChildren(el('p',{class:'hint'},'Pick a ship on the left.'));
@@ -4677,7 +4932,7 @@ async function loadSquadrons(message){
   const edits={};for(const [n,c] of Object.entries(pending))if(Object.keys(c).length)edits[n]=c;
   if(!Object.keys(edits).length){status.textContent='No changes to save.';status.className='hint';return}
   save.disabled=true;status.className='hint';status.textContent='Saving…';
-  try{const r=await api('/api/squadrons/save',{edits,scale:scale.checked,fresh:$('#fresh').checked});
+  try{const r=await api('/api/squadrons/save',{edits,scale:scale.checked,fresh:$('#fresh').checked});originalsUsed();
    await loadSquadrons('Saved to '+r.dst+(r.backup?' (backup: '+r.backup+')':'')+'. '+r.log.join(' | '));}
   catch(e){status.className='msg-bad';status.textContent=e.message}
   finally{save.disabled=false}
@@ -4741,7 +4996,7 @@ async function loadAllocations(message){
   }
   if(!Object.keys(edits).length){status.textContent='No changes to save.';status.className='hint';return}
   save.disabled=true;status.textContent='Saving…';status.className='hint';
-  try{const r=await api('/api/allocations/save',{edits,fresh:$('#fresh').checked});await loadAllocations('Saved '+r.files.join(', ')+(r.backup?' (backup: '+r.backup+')':'')+'. '+r.log.join(' | '))}
+  try{const r=await api('/api/allocations/save',{edits,fresh:$('#fresh').checked});originalsUsed();await loadAllocations('Saved '+r.files.join(', ')+(r.backup?' (backup: '+r.backup+')':'')+'. '+r.log.join(' | '))}
   catch(e){status.textContent=e.message;status.className='msg-bad'}finally{save.disabled=false}
  }
  draw();
@@ -4783,9 +5038,138 @@ async function loadJamming(message){
    el('div',{class:'row'},kind,who,add)),
   el('div',{class:'row'},save,status));
 }
+function balanceViews(on){
+ const views=[['Enemy fleets',()=>loadFleets()],['Campaign balance',()=>loadBalance('campaign')],['Battle rules',()=>loadBalance('battle')]];
+ return el('div',{class:'row'},...views.map(([label,open],i)=>el('button',{class:i===on?'pri':'sec',onclick:open},label)));
+}
+async function loadBalance(page,message){
+ const box=$('#tab-balance');box.replaceChildren(el('p',{class:'hint'},'Loading…'));
+ let data;try{data=await api('/api/balance',{page,fresh:$('#fresh').checked})}catch(e){box.replaceChildren(balanceViews(page==='campaign'?1:2),el('p',{class:'msg-bad'},e.message));return}
+ const inputs=[],status=el('span',{class:message?'msg-ok':'hint'},message||'');
+ const cards=data.sections.map(s=>el('div',{class:'card'},el('h3',{},s.title),s.help?el('p',{class:'hint'},s.help):'',
+  el('table',{class:'alloc'},s.columns.length>1?el('thead',{},el('tr',{},el('th',{}),...s.columns.map(c=>el('th',{style:'text-align:left;font-weight:normal'},c)))):'',
+   el('tbody',{},...s.rows.map(r=>el('tr',{},el('td',{},r.label),...r.cells.map((c,i)=>{
+    const inp=el('input',{type:'number',step:c.kind==='int'?1:'any',min:c.min,max:c.max,value:c.value,style:'width:7em','aria-label':s.title+', '+r.label+(s.columns.length>1?', '+s.columns[i]:'')});
+    inputs.push([c,inp]);return el('td',{},inp)})))))));
+ const save=el('button',{class:'pri',onclick:async()=>{
+  const bad=inputs.find(([c,inp])=>inp.value===''||!inp.checkValidity());
+  if(bad){bad[1].reportValidity();status.className='msg-bad';status.textContent=bad[1].getAttribute('aria-label')+' needs a number from '+bad[0].min+' to '+bad[0].max+'.';return}
+  const edits=Object.fromEntries(inputs.filter(([c,inp])=>Number(inp.value)!==c.value).map(([c,inp])=>[c.key,Number(inp.value)]));
+  if(!Object.keys(edits).length){status.className='hint';status.textContent='No changes to save.';return}
+  save.disabled=true;status.className='hint';status.textContent='Saving…';
+  try{const r=await api('/api/balance/save',{page,edits,fresh:$('#fresh').checked});originalsUsed();await loadBalance(page,'Saved. '+r.log.join(' | ')+(r.backup?' (backup: '+r.backup+')':''))}
+  catch(e){status.className='msg-bad';status.textContent=e.message;save.disabled=false}}},page==='campaign'?'Save campaign balance':'Save battle rules');
+ box.replaceChildren(balanceViews(page==='campaign'?1:2),
+  el('p',{class:'hint'},(page==='campaign'?'The numbers behind the strategic map. Fleet limits are on the DLL tab and in Database → Fleet limits.':'Rules every battle shares. Both players of a multiplayer game need the same values. The jamming penalty is under Squadrons → Jamming effects.')+' Read from '+data.files.join(', ')+'.'+(data.differs.length?' The values differ in '+data.differs.join(', ')+'; a value you change is written to all of them.':'')),
+  ...cards,el('div',{class:'row'},save,status));
+}
+async function loadFleets(message,open){
+ const box=$('#tab-balance');box.replaceChildren(el('p',{class:'hint'},'Loading enemy fleets…'));
+ let data;try{data=await api('/api/fleets',{fresh:$('#fresh').checked})}catch(e){box.replaceChildren(balanceViews(0),el('p',{class:'msg-bad'},e.message));return}
+ const known=data.known,edits={},copy=x=>JSON.parse(JSON.stringify(x)),same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const campaigns={'CylonFleetComposer':'First campaign, skirmish and survival','CylonFleetComposer-Season2':'Second campaign'};
+ const label=c=>(campaigns[c.name]||c.name)+' ('+c.files.join(', ')+')';
+ const byName=table=>Object.entries(table).map(([id,x])=>[Number(id),x]).sort((a,b)=>a[1].name.localeCompare(b[1].name));
+ const status=el('span',{class:message?'msg-ok':'hint'},message||''),list=el('div',{class:'loc-results',style:'max-height:62vh;overflow:auto;min-width:320px;flex:0 0 340px'}),editor=el('div',{style:'flex:1;min-width:420px'});
+ const camp=el('select',{'aria-label':'Campaign'},...data.composers.map((c,i)=>el('option',{value:i},label(c))));
+ const use=el('select',{'aria-label':'Used in'},...[['','All fleets'],['campaign','Campaign'],['survival','Survival'],['skirmish','Skirmish']].map(([v,t])=>el('option',{value:v},t)));
+ const search=el('input',{placeholder:'Search fleets or ships','aria-label':'Search fleets or ships'});
+ if(open)camp.value=open.composer;
+ const composer=()=>data.composers[Number(camp.value)];
+ const slot=()=>edits[composer().name]??={fleets:{}};
+ const current=(c,name)=>({...c.fleets[name],...(edits[c.name]?.fleets[name]||{})});
+ const sets=c=>edits[c.name]?.sets||c.sets;
+ const points=ships=>ships.reduce((n,s)=>n+(known.ships[s.ship]?.points||0),0);
+ const summary=ships=>{const n={};for(const s of ships){const k=known.ships[s.ship]?.name||'#'+s.ship;n[k]=(n[k]||0)+1}return Object.entries(n).map(([k,v])=>v+' '+k).join(', ')};
+ const dirty=()=>data.composers.reduce((n,c)=>n+Object.keys(edits[c.name]?.fleets||{}).length+(edits[c.name]?.sets?1:0)+(edits[c.name]?.difficulty?1:0),0);
+ let chosen=open?.fleet||null;
+ function change(name,values){const c=composer(),e=slot().fleets,next={...(e[name]||{}),...values};
+  for(const k in next)if(same(next[k],c.fleets[name][k]))delete next[k];
+  if(Object.keys(next).length)e[name]=next;else delete e[name];refresh()}
+ function refresh(){const n=dirty();save.disabled=!n;discard.disabled=!n;status.className='hint';status.textContent=n?n+' unsaved change'+(n>1?'s':''):'';drawList()}
+ function drawList(){
+  const c=composer(),text=search.value.trim().toLowerCase(),inSets=new Set(sets(c).flatMap(s=>s.fleets));
+  const names=Object.keys(c.fleets).filter(n=>{const f=current(c,n);
+   if(use.value==='campaign'&&!inSets.has(n)||use.value==='survival'&&!f.survival||use.value==='skirmish'&&!f.skirmish)return false;
+   return !text||(n+' '+summary(f.ships)).toLowerCase().includes(text)}).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
+  list.replaceChildren(el('p',{class:'hint'},names.length+' of '+Object.keys(c.fleets).length+' fleets'),...names.map(n=>{const f=current(c,n);
+   return el('button',{class:'sec',style:'display:block;width:100%;text-align:left;margin:0 0 4px;white-space:normal'+(n===chosen?';border-color:var(--accent)':''),onclick:()=>{chosen=n;drawList();drawEditor()}},
+    el('strong',{},n+(edits[c.name]?.fleets[n]?' •':'')),el('br'),el('span',{class:'hint'},points(f.ships)+' points: '+summary(f.ships)))}));
+ }
+ function choice(table,value,ship,utility,set){
+  const info=known.ships[ship],items=byName(known[table]),fits=x=>x.faction===info.faction&&!x.excluded.includes(ship);
+  const usable=items.filter(([,x])=>!utility||x.utility);
+  const opt=([id,x])=>el('option',{value:id,selected:id===value},x.name);
+  const sel=el('select',{'aria-label':table==='squadrons'?'Squadron':'Munition'},el('optgroup',{label:'Fits this ship'},...usable.filter(([,x])=>fits(x)).map(opt)),el('optgroup',{label:'Not normally on this ship'},...usable.filter(([,x])=>!fits(x)).map(opt)));
+  sel.onchange=()=>set(Number(sel.value));return sel;
+ }
+ const shipSelect=(value,title)=>{const items=byName(known.ships).filter(([id,x])=>data.loadouts[id]&&!x.craft);
+  const group=(text,test)=>el('optgroup',{label:text},...items.filter(([,x])=>test(x)).map(([id,x])=>el('option',{value:id,selected:id===value},x.name+' ('+x.points+')')));
+  return el('select',{'aria-label':title},group('Cylon ships',x=>x.faction===1),group('Other factions',x=>x.faction!==1))};
+ function drawEditor(){
+  const c=composer();
+  if(!chosen||!c.fleets[chosen]){editor.replaceChildren(el('div',{class:'card'},el('p',{class:'hint'},'Choose a fleet on the left to change its ships.')));return}
+  const name=chosen,f=current(c,name),ships=copy(f.ships),put=()=>{change(name,{ships});drawEditor()};
+  const rows=ships.map((s,i)=>{const info=known.ships[s.ship]||{fighter:0,utility:0};
+   const pick=shipSelect(s.ship,'Ship '+(i+1));pick.onchange=()=>{ships[i]=copy(data.loadouts[pick.value]);put()};
+   return el('tr',{},el('td',{},String(i+1)),el('td',{},pick),
+    el('td',{},...s.squadrons.map((q,k)=>choice('squadrons',q,s.ship,k>=info.fighter,v=>{s.squadrons[k]=v;put()}))),
+    el('td',{},...s.munitions.map((m,k)=>choice('munitions',m,s.ship,false,v=>{s.munitions[k]=v;put()}))),
+    el('td',{style:'white-space:nowrap'},el('button',{class:'sec',title:'Add another ship like this one',onclick:()=>{ships.splice(i+1,0,copy(s));put()},disabled:ships.length>=data.maxShips},'Copy'),el('button',{class:'sec',onclick:()=>{ships.splice(i,1);put()},disabled:ships.length<2},'Remove')))});
+  const adder=shipSelect(null,'Ship to add'),flag=(key,text)=>{const box_=el('input',{type:'checkbox',checked:f[key]});box_.onchange=()=>{change(name,{[key]:box_.checked});drawEditor()};return el('label',{},box_,' '+text)};
+  const wave=el('input',{type:'number',min:0,max:999,step:1,value:f.wave,style:'width:5em','aria-label':'Survival wave'});wave.onchange=()=>{if(wave.value!==''&&wave.checkValidity())change(name,{wave:Number(wave.value)})};
+  const dlc=el('div',{class:'row'},...Object.entries(data.dlc).filter(([id])=>Number(id)>=0).map(([id,text])=>{const b=el('input',{type:'checkbox',checked:f.dlc.includes(Number(id))});b.onchange=()=>{const now=current(c,name).dlc.filter(x=>x!==Number(id));if(b.checked)now.push(Number(id));change(name,{dlc:now.sort((x,y)=>x-y)})};return el('label',{},b,' '+text)}));
+  const sets_=sets(c).filter(s=>s.fleets.includes(name));
+  editor.replaceChildren(el('div',{class:'card'},el('h3',{},name),el('p',{class:'hint'},points(f.ships)+' fleet points in hulls, '+f.ships.length+' ships. '+(sets_.length?'Used by '+sets_.length+' campaign fleet set'+(sets_.length>1?'s':'')+'.':'Not in a campaign fleet set.')),
+   el('table',{class:'alloc'},el('thead',{},el('tr',{},...['','Ship (points)','Squadrons','Munitions',''].map(h=>el('th',{style:'text-align:left;font-weight:normal'},h)))),el('tbody',{},...rows)),
+   el('div',{class:'row'},adder,el('button',{class:'sec',disabled:ships.length>=data.maxShips,onclick:()=>{ships.push(copy(data.loadouts[adder.value]));put()}},'Add ship'),el('button',{class:'sec',disabled:!edits[c.name]?.fleets[name],onclick:()=>{delete slot().fleets[name];refresh();drawEditor()}},'Undo this fleet')),
+   el('div',{class:'row'},flag('survival','Used in survival'),el('label',{},'Wave ',wave),flag('reinforcement','Arrives as reinforcements'),flag('disadvantaged','Can also spawn at a disadvantage'),flag('skirmish','Offered as a skirmish opponent')),
+   el('details',{},el('summary',{},'Needs DLC'),el('p',{class:'hint'},'The fleet is only used when the player owns every ticked DLC.'),dlc)));
+ }
+ const swapFrom=shipSelect(null,'Replace this ship'),swapTo=shipSelect(null,'With this ship'),every=el('input',{type:'number',min:1,max:99,step:1,value:1,style:'width:4em','aria-label':'Every how many'});
+ const swap=el('button',{class:'sec',onclick:()=>{const from=Number(swapFrom.value),to=Number(swapTo.value),step=Math.max(1,Math.floor(Number(every.value)||1)),c=composer();let seen=0,done=0;
+  const text=search.value.trim().toLowerCase();
+  for(const n of Object.keys(c.fleets)){const ships=copy(current(c,n).ships);if(use.value==='survival'&&!current(c,n).survival||use.value==='skirmish'&&!current(c,n).skirmish||use.value==='campaign'&&!sets(c).some(s=>s.fleets.includes(n))||text&&!(n+' '+summary(ships)).toLowerCase().includes(text))continue;
+   let hit=false;ships.forEach((s,i)=>{if(s.ship===from&&seen++%step===0){ships[i]=copy(data.loadouts[to]);hit=true;done++}});if(hit)change(n,{ships})}
+  refresh();drawEditor();status.textContent=done+' ship'+(done===1?'':'s')+' replaced in the listed fleets. '+status.textContent}},'Replace in listed fleets');
+ const setsBox=el('div',{}),diffBox=el('div',{});
+ function drawSets(){
+  const c=composer(),rows=copy(sets(c)),store=()=>{if(same(rows,c.sets))delete slot().sets;else slot().sets=rows;refresh()};
+  const line=(s,i)=>{const num=(key,title,max)=>{const inp=el('input',{type:'number',min:0,max,step:1,value:s[key],style:'width:6em','aria-label':title+' of set '+(i+1)});inp.onchange=()=>{if(inp.value!==''&&inp.checkValidity()){s[key]=Number(inp.value);store()}};return inp};
+   const title=el('input',{value:s.name,'aria-label':'Name of set '+(i+1)});title.onchange=()=>{s.name=title.value;store()};
+   const add=el('select',{'aria-label':'Fleet to add to set '+(i+1)},el('option',{value:''},'Add fleet…'),...Object.keys(c.fleets).filter(n=>!s.fleets.includes(n)).sort().map(n=>el('option',{},n)));add.onchange=()=>{s.fleets.push(add.value);store();drawSets()};
+   return el('details',{},el('summary',{},(i+1)+'. '+s.name+' (mission '+s.unlock+', from '+s.points+' points, '+s.fleets.length+' fleets)'),el('div',{class:'row'},el('label',{},'Name ',title),el('label',{},'From story mission ',num('unlock','Story mission',1000)),el('label',{},'From fleet points ',num('points','Fleet points',10000000))),
+    el('div',{class:'row',style:'flex-wrap:wrap'},...s.fleets.map((n,k)=>el('button',{class:'sec',title:'Take out of this set',disabled:s.fleets.length<2,onclick:()=>{s.fleets.splice(k,1);store();drawSets()}},n+' ×')),add))};
+  setsBox.replaceChildren(...rows.map(line),el('div',{class:'row'},el('button',{class:'sec',onclick:()=>{rows.push({name:'New set',unlock:1,points:0,fleets:[chosen&&c.fleets[chosen]?chosen:Object.keys(c.fleets)[0]]});store();drawSets()}},'Add fleet set')));
+ }
+ function drawDifficulty(){
+  const c=composer(),rows=copy(edits[c.name]?.difficulty||c.difficulty),store=()=>{if(same(rows,c.difficulty))delete slot().difficulty;else slot().difficulty=rows;refresh()};
+  diffBox.replaceChildren(el('table',{class:'alloc'},el('thead',{},el('tr',{},...['Difficulty','Fleet point multiplier','Additional fleets','Fleet cap','No cap'].map(h=>el('th',{style:'text-align:left;font-weight:normal'},h)))),el('tbody',{},...rows.map(d=>{
+   const num=(key,title,min,max,step)=>{const shown=Number(Number(d[key]).toPrecision(7)),inp=el('input',{type:'number',min,max,step,value:shown,style:'width:6em','aria-label':title});inp.onchange=()=>{if(inp.value!==''&&inp.checkValidity()){d[key]=Number(inp.value);store()}};return inp};
+   const free=el('input',{type:'checkbox',checked:d.unlimited,'aria-label':'No cap'});free.onchange=()=>{d.unlimited=free.checked;store()};
+   return el('tr',{},el('td',{},data.difficulties[d.difficulty]),el('td',{},num('multiplier','Fleet point multiplier',0.01,100,'any')),el('td',{},num('additional','Additional fleets',0,100,1)),el('td',{},num('cap','Fleet cap',0,100,1)),el('td',{},free))}))));
+ }
+ const save=el('button',{class:'pri',disabled:true,onclick:async()=>{save.disabled=true;status.className='hint';status.textContent='Saving…';
+  const body=Object.fromEntries(Object.entries(edits).filter(([,e])=>Object.keys(e.fleets).length||e.sets||e.difficulty));
+  try{const r=await api('/api/fleets/save',{edits:body,fresh:$('#fresh').checked});originalsUsed();await loadFleets('Saved. '+r.log.slice(0,8).join(' | ')+(r.log.length>8?' | and '+(r.log.length-8)+' more':'')+(r.backup?' (backup: '+r.backup+')':''),{composer:camp.value,fleet:chosen})}
+  catch(e){status.className='msg-bad';status.textContent=e.message;save.disabled=false}}},'Save enemy fleets');
+ const discard=el('button',{class:'sec',disabled:true,onclick:()=>loadFleets('',{composer:camp.value,fleet:chosen})},'Discard changes');
+ const redraw=()=>{drawList();drawEditor();drawSets();drawDifficulty()};
+ camp.onchange=redraw;use.onchange=drawList;search.oninput=drawList;redraw();
+ const differs=data.composers.filter(c=>c.differs.length).map(c=>c.differs.join(', '));
+ box.replaceChildren(balanceViews(0),
+  el('p',{class:'hint'},'The ships, squadrons and munitions computer fleets bring. A ship you added to the game only appears on the enemy side once it is in one of these fleets. Campaigns use the fleet sets below; survival and skirmish pick fleets by the tick boxes. In a running campaign, fleets already on the map stay as they are and are only topped up from the edited lists.'),
+  differs.length?el('p',{class:'msg-bad'},'These level files hold different fleets than the first one: '+differs.join('; ')+'. The values shown come from the first file; a change is written to all.'):'',
+  el('div',{class:'row'},camp,use,search),el('div',{class:'row'},el('label',{},'Replace ',swapFrom),el('label',{},'with ',swapTo),el('label',{},'one in every ',every),swap),
+  el('div',{class:'row'},save,discard,status),
+  el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor),
+  el('div',{class:'card'},el('h3',{},'Campaign fleet sets'),el('p',{class:'hint'},'When the campaign needs an enemy fleet, it takes the sets the story has reached whose fleet points are within your largest fleet, keeps the ones with the highest points (then the latest mission), and picks one of their fleets at random. Sets can be added but not removed, because saved campaigns refer to them by position.'),setsBox),
+  el('div',{class:'card'},el('h3',{},'Fleets by difficulty'),el('p',{class:'hint'},'Campaign only. The multiplier is applied to your largest fleet’s points before a set is chosen.'),diffBox));
+}
 async function runCommanderTool(id,values){
  const r=await api('/api/tools/run',{id,values,fresh:$('#fresh').checked});
  if(!r.ok)throw new Error(r.output||'shipdb '+id+' failed');
+ if(id!=='commanders')originalsUsed();
  return r;
 }
 function specListControls(){
@@ -4856,6 +5240,8 @@ async function loadCommanders(){
   const allocations=Object.fromEntries(data.subsystems.map(s=>[s.id,[...s.choices]]));
   const originalAllocations=Object.fromEntries(data.subsystems.map(s=>[s.id,[...s.choices]]));
   const newAbilities=[];
+  const rules=JSON.parse(JSON.stringify(data.rules||{}));
+  let captainChoice=data.captainChoice||'ordered';
   const editor=el('div',{}),status=el('p',{class:'hint'});
   const intro=el('div',{class:'card'},el('h2',{},'Commander skill trees'),
    el('p',{class:'hint'},'Choose which existing ability options appear under each subsystem. Add or remove choices freely, then edit each built-in effect’s bonus, display style, flagship applicability, and localisation IDs. Text itself is edited in the Localisation tab.'),
@@ -4864,7 +5250,8 @@ async function loadCommanders(){
   const preview=el('div',{class:'cmd-tree-scroll'}),trees=el('div',{class:'cmd-choice-scroll'}),abilityCards=el('div',{class:'cmd-ability-scroll'});
   const save=el('button',{class:'pri',onclick:saveCommanders},'Save commander tree');
   const customAbilityCard=buildCustomAbilityForm();
-  editor.append(intro,commanderRankCard(data),customAbilityCard,el('div',{class:'card'},el('h3',{},'Commander tree preview'),preview,el('h3',{},'Edit subsystem choices ('+data.abilities.length+' known abilities)'),el('p',{class:'hint'},'The game data stores which abilities each subsystem can offer. Set each ability’s Tree row and Unlock rank in the ability list. Tree row changes where the ability appears in the game’s Captain column.'),specListControls(),trees),el('div',{class:'card'},el('h3',{},'Ability effect values ('+data.abilities.length+')'),el('p',{class:'hint'},'All '+data.abilities.length+' ability records currently present in the configured level data are listed below, including their bonus values and unlock ranks.'),abilityCards),
+  const treeRulesCard=buildTreeRulesCard();
+  editor.append(intro,commanderRankCard(data),treeRulesCard.card,customAbilityCard,el('div',{class:'card'},el('h3',{},'Commander tree preview'),el('p',{class:'hint'},'Arrows join each ability to its prerequisites. Dashed red lines join abilities that exclude each other.'),preview,el('h3',{},'Edit subsystem choices ('+data.abilities.length+' known abilities)'),el('p',{class:'hint'},'The game data stores which abilities each subsystem can offer. Set each ability’s Tree row and Unlock rank in the ability list. Tree row changes where the ability appears in the game’s Captain column.'),specListControls(),trees),el('div',{class:'card'},el('h3',{},'Ability effect values ('+data.abilities.length+')'),el('p',{class:'hint'},'All '+data.abilities.length+' ability records currently present in the configured level data are listed below, including their bonus values and unlock ranks.'),abilityCards),
    el('div',{class:'card'},save,status));
   function drawPreview(){
    const branches=el('div',{class:'cmd-tree-branches'});
@@ -4879,12 +5266,110 @@ async function loadCommanders(){
     let previous=0;
     for(const {id,a,row} of nodes){
      previous=Math.max(previous+1,row);
-     branch.append(el('div',{class:'cmd-tree-node'},a?'#'+id+' '+a.name:'Missing ability #'+id,
-      a?el('span',{class:'cmd-tree-effect'},'Row '+previous+' · '+a.effect+' · '+a.bonus):null));
+     const rule=rules[id]||{},notes=[];
+     if(rule.requires?.length)notes.push('needs '+(rule.mode==='any'&&rule.requires.length>1?'one of ':'')+rule.requires.map(r=>'#'+r).join(', '));
+     const excl=exclusionsOf(id);if(excl.length)notes.push('excludes '+excl.map(r=>'#'+r).join(', '));
+     if(rule.minPicks)notes.push('after '+rule.minPicks+' picks');
+     branch.append(el('div',{class:'cmd-tree-node','data-node':s.id+':'+id},a?'#'+id+' '+a.name:'Missing ability #'+id,
+      a?el('span',{class:'cmd-tree-effect'},'Rank '+(a.unlockRank||((defaults[Math.min(allocations[s.id].indexOf(id),2)])-1))+' · row '+previous+' · '+a.effect+' · '+a.bonus):null,
+      notes.length?el('span',{class:'cmd-tree-effect cmd-tree-rule'},notes.join(' · ')):null));
     }
     branches.append(branch);
    }
+   const lines=document.createElementNS('http://www.w3.org/2000/svg','svg');lines.setAttribute('class','cmd-tree-lines');
+   branches.append(lines);
    preview.replaceChildren(el('div',{class:'cmd-tree-root'},'Commander abilities'),branches);
+   requestAnimationFrame(()=>drawRuleLines(branches,lines));
+   scheduleCheck();
+  }
+  function exclusionsOf(id){
+   const out=new Set(rules[id]?.excludes||[]);
+   for(const [other,rule] of Object.entries(rules))if((rule.excludes||[]).includes(id))out.add(Number(other));
+   return [...out].sort((x,y)=>x-y);
+  }
+  function drawRuleLines(branches,svg){
+   const box=branches.getBoundingClientRect();
+   svg.setAttribute('width',box.width);svg.setAttribute('height',box.height);svg.replaceChildren();
+   const ns='http://www.w3.org/2000/svg';
+   const centre=(node,side)=>{const r=node.getBoundingClientRect();return [r.left-box.left+(side<0?6:r.width-6),r.top-box.top+r.height/2]};
+   for(const s of data.subsystems){
+    const find=id=>branches.querySelector('[data-node="'+s.id+':'+id+'"]');
+    for(const id of allocations[s.id]){
+     const node=find(id),rule=rules[id]||{};if(!node)continue;
+     for(const req of rule.requires||[]){
+      const from=find(req);if(!from)continue;
+      const [x1,y1]=centre(from,-1),[x2,y2]=centre(node,-1);
+      const path=document.createElementNS(ns,'path');
+      path.setAttribute('d','M'+x1+' '+y1+' C'+(x1-28)+' '+y1+' '+(x2-28)+' '+y2+' '+x2+' '+y2);
+      path.setAttribute('class','req');svg.append(path);
+     }
+     for(const other of rule.excludes||[]){
+      const from=find(other);if(!from)continue;
+      const [x1,y1]=centre(from,1),[x2,y2]=centre(node,1);
+      const path=document.createElementNS(ns,'path');
+      path.setAttribute('d','M'+x1+' '+y1+' C'+(x1+28)+' '+y1+' '+(x2+28)+' '+y2+' '+x2+' '+y2);
+      path.setAttribute('class','excl');svg.append(path);
+     }
+    }
+   }
+  }
+  function treeState(){
+   return {abilities:data.abilities.map(a=>({id:a.id,name:a.name,effect:a.effect,custom:a.custom,bonus:a.bonus,unlockRank:a.unlockRank,treeRow:a.treeRow})),
+    branches:Object.fromEntries(Object.entries(allocations).map(([k,v])=>[k,[...v]])),
+    branchNames:Object.fromEntries(data.subsystems.map(s=>[s.id,s.name])),rankCount:data.rankCount,rules:cleanRules(),captainChoice};
+  }
+  function cleanRules(){
+   const out={};
+   for(const [id,rule] of Object.entries(rules)){
+    const r={};
+    if(rule.requires?.length){r.requires=[...rule.requires];r.mode=rule.mode||'all'}
+    if(rule.excludes?.length)r.excludes=[...rule.excludes];
+    if(rule.minPicks)r.minPicks=Number(rule.minPicks);
+    if(Object.keys(r).length)out[id]=r;
+   }
+   return out;
+  }
+  let checkTimer=null;
+  function scheduleCheck(){
+   clearTimeout(checkTimer);
+   checkTimer=setTimeout(async()=>{
+    try{const r=await api('/api/commanders/check',treeState());treeRulesCard.showWarnings(r.warnings)}
+    catch(error){treeRulesCard.showWarnings(['Rules: '+error.message])}
+   },250);
+  }
+  function buildTreeRulesCard(){
+   const choice=el('select',{id:'cmd_captain_choice'},el('option',{value:'ordered'},'In list order: the first open ability only (game default)'),el('option',{value:'free'},'Free choice: any ability whose rank and rules are met'));
+   choice.value=captainChoice;choice.onchange=()=>{captainChoice=choice.value;scheduleCheck()};
+   const warnings=el('ul',{class:'cmd-tree-warnings'});
+   const message=el('p',{class:'hint'});
+   const exportButton=el('button',{class:'sec',onclick:()=>{
+    const st=treeState();
+    const out={captainChoice:st.captainChoice,branches:st.branches,
+     unlockRanks:Object.fromEntries(data.abilities.filter(a=>a.unlockRank).map(a=>[a.id,Number(a.unlockRank)])),
+     treeRows:Object.fromEntries(data.abilities.filter(a=>a.treeRow).map(a=>[a.id,Number(a.treeRow)])),rules:st.rules};
+    const link=el('a',{href:URL.createObjectURL(new Blob([JSON.stringify(out,null,2)],{type:'application/json'})),download:'commander-tree.json'});
+    link.click();URL.revokeObjectURL(link.href);
+   }},'Export tree JSON');
+   const file=el('input',{type:'file',accept:'.json,application/json',hidden:true});
+   file.onchange=async()=>{
+    try{
+     const loaded=JSON.parse(await file.files[0].text());
+     if(!loaded||typeof loaded.branches!=='object')throw new Error('The file has no branches object (use Export tree JSON or `commanders export`).');
+     for(const s of data.subsystems){if(!Array.isArray(loaded.branches[s.id]))throw new Error('The file has no list for branch '+s.id+' '+s.name+'.');allocations[s.id]=loaded.branches[s.id].map(Number)}
+     for(const a of data.abilities){a.unlockRank=loaded.unlockRanks?.[a.id]??null;a.treeRow=loaded.treeRows?.[a.id]??null}
+     for(const key of Object.keys(rules))delete rules[key];Object.assign(rules,loaded.rules||{});
+     captainChoice=loaded.captainChoice||'ordered';choice.value=captainChoice;
+     drawTrees();drawAbilities();
+     message.className='msg-ok';message.textContent='Loaded '+file.files[0].name+'. Save commander tree to write it.';
+    }catch(error){message.className='msg-bad';message.textContent=error.message}
+    file.value='';
+   };
+   const importButton=el('button',{class:'sec',onclick:()=>file.click()},'Import tree JSON');
+   const card=el('div',{class:'card'},el('h3',{},'Skill tree rules'),
+    el('p',{class:'hint'},'The game lets an officer buy only the first open Captain ability of their branch, in list order. Free choice offers every ability whose unlock rank and rules are met. Set prerequisites, exclusions and branch depth on each ability below, and add stackable tiers to custom abilities. The commander DLL code enforces them in the promotion screen, the Academy respec and AI promotions. Officers keep abilities they already own.'),
+    el('div',{class:'grid'},el('label',{class:'f'},'Captain choice',choice)),
+    el('h4',{},'Checks'),warnings,el('div',{class:'row'},exportButton,importButton,file),message);
+   return {card,showWarnings(list){warnings.replaceChildren(...(list.length?list.map(w=>el('li',{class:'msg-bad'},w)):[el('li',{class:'hint'},'No problems found.')]))}};
   }
   function drawTrees(){
    trees.replaceChildren(...data.subsystems.map(s=>{
@@ -4905,17 +5390,18 @@ async function loadCommanders(){
   }
   function buildCustomAbilityForm(){
    const name=el('input',{type:'text',maxlength:80,placeholder:'Ability name'});
-   const target=el('select',{},[...data.abilities.filter(a=>!a.custom&&a.id>=3&&a.id<=20).map(a=>el('option',{value:a.id},a.effect+' — '+a.name)),el('option',{value:30},'Tylium per turn'),...data.subsystems.map(s=>el('option',{value:40+s.id},'Cross-Training — '+s.name)),el('option',{value:47},'Posture Discipline')]);
+   const target=el('select',{},[...data.abilities.filter(a=>!a.custom&&a.id>=3&&a.id<=20).map(a=>el('option',{value:a.id},a.effect+' — '+a.name)),el('option',{value:30},'Tylium per turn'),el('option',{value:31},'Jump range (campaign map)'),...data.subsystems.map(s=>el('option',{value:40+s.id},'Cross-Training — '+s.name)),el('option',{value:47},'Posture Discipline')]);
    const mode=el('select',{},el('option',{value:'flat'},'Flat amount'),el('option',{value:'percentage'},'Percentage'));
    const bonus=el('input',{type:'number',step:'any',value:0});
    const flagship=el('input',{type:'checkbox'});
    const syncEffectFields=()=>{
-    const economy=Number(target.value)===30;
+    const economy=Number(target.value)===30,jump=Number(target.value)===31;
     const fraction=Number(target.value)>=40;
-    mode.disabled=flagship.disabled=economy||fraction;
-    bonus.step=economy?'1':'any';
-    bonus.min=economy||fraction?'0':'';
-    bonus.max=fraction?'1':'';
+    mode.disabled=flagship.disabled=economy||jump||fraction;
+    bonus.step=economy||jump?'1':'any';
+    bonus.min=jump?'1':economy||fraction?'0':'';
+    bonus.max=jump?'10':fraction?'1':'';
+    if(jump){mode.value='flat';flagship.checked=false;if(!(Number(bonus.value)>=1))bonus.value='1'}
     if(fraction){mode.value='percentage';flagship.checked=false;bonus.value=Number(target.value)===47?'0.25':'0.5'}
     if(economy){mode.value='flat';flagship.checked=false}
    };
@@ -4932,12 +5418,12 @@ async function loadCommanders(){
     if(id===undefined){message.className='msg-bad';message.textContent='All 10 ability slots for this stat and modifier type are used.';return}
     if(!name.value.trim()){message.className='msg-bad';message.textContent='Enter an ability name.';return}
     if(!bonus.reportValidity()||!Number.isFinite(bonus.valueAsNumber))return;
-    const economy=targetId===30;
+    const economy=targetId===30,jump=targetId===31;
     const posture=targetId===47;
     const cross=targetId>=40&&!posture;
-    const effect=economy?'Tylium per turn':cross||posture?target.options[target.selectedIndex].text:data.abilities.find(a=>a.id===targetId).effect;
-    const ability={id,name:name.value.trim(),effect:economy?effect:effect+' · '+kind,custom:true,target:targetId,mode:kind,unlockRank:1,
-      titleText:name.value.trim(),descriptionText:desc.value.trim()||(economy?'Earns '+bonus.value+' Tylium each campaign turn while commanding a fleet.':posture?'Reduces subsystem posture penalties by '+(Number(bonus.value)*100)+'% across the fleet. Stacks up to 100%.':cross?'Applies '+(Number(bonus.value)*100)+'% of the officer’s Fleet Strength to '+data.subsystems.find(s=>s.id===targetId-40).name+' across the fleet, rounded down.':'Adds '+bonus.value+' '+kind+' bonus to '+effect+'.'),
+    const effect=economy?'Tylium per turn':jump?'Jump range':cross||posture?target.options[target.selectedIndex].text:data.abilities.find(a=>a.id===targetId).effect;
+    const ability={id,name:name.value.trim(),effect:economy||jump?effect:effect+' · '+kind,custom:true,target:targetId,mode:kind,unlockRank:1,
+      titleText:name.value.trim(),descriptionText:desc.value.trim()||(economy?'Earns '+bonus.value+' Tylium each campaign turn while commanding a fleet.':jump?'Adds '+bonus.value+' to the officer’s fleet jump range on campaign maps that limit FTL range.':posture?'Reduces subsystem posture penalties by '+(Number(bonus.value)*100)+'% across the fleet. Stacks up to 100%.':cross?'Applies '+(Number(bonus.value)*100)+'% of the officer’s Fleet Strength to '+data.subsystems.find(s=>s.id===targetId-40).name+' across the fleet, rounded down.':'Adds '+bonus.value+' '+kind+' bonus to '+effect+'.'),
       titleId:0,descriptionId:0,displayType:kind==='percentage'?1:0,flagship:isFlagship,bonus:bonus.valueAsNumber};
     newAbilities.push({...ability});data.abilities.push(ability);abilityById[id]=ability;
     allocations[Number(subsystem.value)].push(id);drawTrees();drawAbilities();
@@ -4946,7 +5432,7 @@ async function loadCommanders(){
    }},'Add ability to selected subsystem');
    const field=(label,input)=>el('label',{class:'f'},label,input);
    return el('div',{class:'card'},el('h3',{},'Create a commander ability'),el('p',{class:'hint'},'Choose one of the game’s stat calculation paths. Flat bonuses add a value; percentage bonuses multiply the calculated value. A custom ability is assigned a unique effect ID and can then be placed in the tree.'),
-    el('div',{class:'grid'},field('Ability name',name),field('Effect',target),field('Modifier',mode),field('Bonus amount (Cross-Training or Posture Discipline from 0 to 1)',bonus),field('Subsystem branch',subsystem),field('Description',desc),el('label',{class:'f chk'},flagship,'Flagship only')),
+    el('div',{class:'grid'},field('Ability name',name),field('Effect',target),field('Modifier',mode),field('Bonus amount (extra jumps 1–10; Cross-Training or Posture Discipline from 0 to 1)',bonus),field('Subsystem branch',subsystem),field('Description',desc),el('label',{class:'f chk'},flagship,'Flagship only')),
     el('div',{class:'row'},create,message));
   }
   function drawAbilities(){
@@ -4960,10 +5446,49 @@ async function loadCommanders(){
     const flagship=el('input',{type:'checkbox',checked:a.flagship,'data-ability':a.id,'data-field':'flagship',disabled:a.custom});
     const title=el('input',{type:'number',min:0,step:1,value:a.titleId,'data-ability':a.id,'data-field':'titleId'});
     const desc=el('input',{type:'number',min:0,step:1,value:a.descriptionId,'data-ability':a.id,'data-field':'descriptionId'});
-    return el('div',{class:'card'},el('h3',{},'#'+a.id+' '+a.name),el('p',{class:'hint'},a.effect),el('div',{class:'grid'},
+    const rule=()=>rules[a.id]||(rules[a.id]={});
+    const choices=selected=>data.abilities.filter(b=>b.id!==a.id).map(b=>el('option',{value:b.id,selected:(selected||[]).includes(b.id)},'#'+b.id+' '+b.name));
+    const requires=el('select',{multiple:true,class:'cmd-rule-select','data-ability':a.id,'data-field':'requires',title:'Ctrl-click to pick several'},choices(rules[a.id]?.requires));
+    requires.onchange=()=>{rule().requires=[...requires.selectedOptions].map(o=>Number(o.value));drawPreview()};
+    const mode=el('select',{'data-ability':a.id,'data-field':'requiresMode'},el('option',{value:'all'},'All of them'),el('option',{value:'any'},'Any one of them'));
+    mode.value=rules[a.id]?.mode||'all';mode.onchange=()=>{rule().mode=mode.value;drawPreview()};
+    const excludes=el('select',{multiple:true,class:'cmd-rule-select','data-ability':a.id,'data-field':'excludes',title:'Ctrl-click to pick several'},choices(rules[a.id]?.excludes));
+    excludes.onchange=()=>{rule().excludes=[...excludes.selectedOptions].map(o=>Number(o.value));drawPreview()};
+    const picks=el('input',{type:'number',min:0,max:100,step:1,placeholder:'0','data-ability':a.id,'data-field':'minPicks',value:rules[a.id]?.minPicks||''});
+    picks.oninput=()=>{rule().minPicks=picks.valueAsNumber||0;drawPreview()};
+    const ruleFields=el('div',{class:'grid'},el('label',{class:'f'},'Requires (owned first)',requires),el('label',{class:'f'},'Requires mode',mode),
+     el('label',{class:'f'},'Excludes (either/or)',excludes),el('label',{class:'f'},'After this many Captain picks',picks));
+    const card=el('div',{class:'card'},el('h3',{},'#'+a.id+' '+a.name),el('p',{class:'hint'},a.effect),el('div',{class:'grid'},
      el('label',{class:'f'},'Bonus amount',bonus),el('label',{class:'f'},'Unlock rank',unlock),el('label',{class:'f'},'Tree row',row),el('label',{class:'f'},'Display style',display),el('label',{class:'f chk'},flagship,'Applies to flagship'),
-     el('label',{class:'f'},'Title localisation ID',title),el('label',{class:'f'},'Description localisation ID',desc)));
+     el('label',{class:'f'},'Title localisation ID',title),el('label',{class:'f'},'Description localisation ID',desc)),
+     el('details',{class:'ability-options',open:!!(rules[a.id]&&Object.keys(cleanRules()).includes(String(a.id)))},el('summary',{},'Tree rules'),ruleFields));
+    if(a.custom)card.append(tierForm(a));
+    return card;
    }));
+  }
+  function tierForm(a){
+   const count=el('input',{type:'number',min:2,max:10,step:1,value:3,'data-ability':a.id,'data-field':'tierCount'});
+   const bonuses=el('input',{type:'text',placeholder:'Same as this ability','data-ability':a.id,'data-field':'tierBonuses'});
+   const step=el('input',{type:'number',min:0,max:100,step:1,value:0,'data-ability':a.id,'data-field':'tierRankStep'});
+   const message=el('p',{class:'hint'});
+   const add=el('button',{class:'sec',onclick:async()=>{
+    try{
+     const list=bonuses.value.trim()?bonuses.value.split(',').map(v=>Number(v.trim())):null;
+     const plan=await api('/api/commanders/tiers',{...treeState(),ability:a.id,count:count.valueAsNumber,bonuses:list,rankStep:step.valueAsNumber||0});
+     for(const t of plan.newAbilities){
+      const ability={...t,effect:a.effect,custom:true,unlockRank:plan.unlockRanks[t.id]??null,treeRow:null,displayType:t.mode==='percentage'?1:0};
+      newAbilities.push({...ability});data.abilities.push(ability);abilityById[t.id]=ability;
+     }
+     for(const [k,v] of Object.entries(plan.branches))allocations[k]=v.map(Number);
+     for(const key of Object.keys(rules))delete rules[key];Object.assign(rules,plan.rules);
+     drawTrees();drawAbilities();
+     status.className='msg-ok';status.textContent='Added '+plan.newAbilities.map(t=>'#'+t.id+' '+t.name).join(', ')+'. Save commander tree to write them.';
+    }catch(error){message.className='msg-bad';message.textContent=error.message}
+   }},'Add tiers');
+   return el('details',{class:'ability-options'},el('summary',{},'Stackable tiers'),
+    el('p',{class:'hint'},'Adds copies of this effect named II, III… Each tier requires the one before and sits right after it in every branch that offers this ability. Bonuses add up.'),
+    el('div',{class:'grid'},el('label',{class:'f'},'Total tiers (including this one)',count),el('label',{class:'f'},'Bonus of each new tier (comma list)',bonuses),el('label',{class:'f'},'Ranks between tiers',step)),
+    el('div',{class:'row'},add,message));
   }
   async function saveCommanders(){
    save.disabled=true;status.className='hint';status.textContent='Saving to the work folder…';
@@ -4981,8 +5506,8 @@ async function loadCommanders(){
     const invalidRow=rows.find(row=>!row.checkValidity());
     if(invalidRow){invalidRow.reportValidity();save.disabled=false;status.textContent='Enter a valid tree row.';return}
     const treeRows=Object.fromEntries(rows.map(row=>[row.dataset.ability,row.value||null]));
-    const result=await api('/api/commanders/save',{assignments,abilities,newAbilities:pendingAbilities,unlockRanks,treeRows,fresh:$('#fresh').checked});
-    status.className='msg-ok';status.textContent='Saved commander tables, unlock ranks, and tree rows to the work folder: '+result.files.join(', ')+(result.dll?' and built '+result.dll:'')+(result.backup?' · backup: '+result.backup:'');
+    const result=await api('/api/commanders/save',{assignments,abilities,newAbilities:pendingAbilities,unlockRanks,treeRows,rules:cleanRules(),captainChoice,fresh:$('#fresh').checked});originalsUsed();
+    status.className='msg-ok';status.textContent='Saved commander tables, unlock ranks, tree rows and tree rules to the work folder: '+result.files.join(', ')+(result.dll?' and built '+result.dll:'')+(result.backup?' · backup: '+result.backup:'')+(result.warnings?.length?' · '+result.warnings.length+' check warning(s)':'');
     await loadCommanders();
    }catch(error){status.className='msg-bad';status.textContent=error.message;save.disabled=false}
   }
@@ -5030,6 +5555,7 @@ async function loadTools(){const box=$('#tab-tools');if(box.dataset.ok)return;
       out.textContent=r.output;out.hidden=false;
       msg.className=r.ok?'msg-ok':'msg-bad';msg.textContent=r.ok?'Done':'The tool reported an error';
       if(r.ok&&t.writes){
+        originalsUsed();
         if(t.current)await refreshCurrent(false);
         await loadShips();
         if(state.cur)await openShip(state.cur);
@@ -5060,7 +5586,7 @@ async function loadTools(){const box=$('#tab-tools');if(box.dataset.ok)return;
  box.replaceChildren(side,operations,form);
  showGroup(groups[state.toolGroup]?state.toolGroup:tools[0].group);
 }
-(async()=>{try{state.info=await api('/api/config');if(state.info.ready)await loadShips();else showTab('settings')}catch(e){$('#view').replaceChildren(el('p',{class:'msg-bad'},e.message))}})();
+(async()=>{const view=$('#view'),start=[...view.childNodes];view.replaceChildren(el('p',{class:'hint'},'Loading the level data…'));try{state.info=await api('/api/config');view.replaceChildren(...start);if(state.info.ready)await loadShips();else showTab('settings')}catch(e){$('#view').replaceChildren(el('p',{class:'msg-bad'},e.message))}})();
 </script></body></html>
 """
 

@@ -551,7 +551,8 @@ class Db:
 
 def load_factory(db, scene_path, factory):
     """find the <factory> MonoBehaviour in a scene file (by its GameObject's name) and parse it."""
-    d = bytes(open(scene_path, "rb").read())
+    with open(scene_path, "rb") as stream:
+        d = stream.read()
     return parse_factory(db, d, factory)
 
 
@@ -579,6 +580,78 @@ def parse_factory(db, d, factory):
         except Exception: continue
         if r.p == size: return bytearray(d), off, res
     raise LookupError("no %s factory object in serialized data" % factory)
+
+
+FLEET_ICON_FACTORIES = ("FleetModelFactory", "ProjectionFactory")
+_MODEL_NAMES = {}
+
+
+def _scene_externals(path):
+    """External file names of a serialized scene; index 0 is the scene itself (Unity's file id 0)."""
+    from deadlock_tools.weapon_db import Asset
+    with open(path, "rb") as stream:
+        return Asset(os.path.basename(path), stream.read()).externals
+
+
+def _game_object_names(path, wanted):
+    """{path_id: GameObject name} for the wanted path ids of one serialized file (cached by mtime)."""
+    key = (os.path.abspath(path), os.path.getmtime(path))
+    names = _MODEL_NAMES.setdefault(key, {})
+    missing = set(wanted) - set(names)
+    if missing:
+        with open(path, "rb") as stream:
+            d = stream.read()
+        for pid, off, size, cid, _e in read_objects(d):
+            if pid not in missing: continue
+            name = None
+            if cid == 1:
+                b = d[off:off + size]; n = struct.unpack_from("<i", b, 0)[0]; o = 4 + 12 * n + 4
+                length = struct.unpack_from("<i", b, o)[0]; name = b[o + 4:o + 4 + length].decode("utf-8", "replace")
+            names[pid] = name
+        for pid in missing: names.setdefault(pid, None)
+    return {pid: names[pid] for pid in wanted}
+
+
+def fleet_model_names(scene_path, refs, search_dirs=()):
+    """Resolve factory prefab pointers [file_id, path_id] to the GameObject names in the shared asset they point into
+    (e.g. file 2 of level5 is sharedassets5.assets, path 1794 is "JupiterFleet"). Unresolvable pointers map to None."""
+    out = {tuple(r): None for r in refs}
+    try: externals = _scene_externals(scene_path)
+    except Exception: return out
+    dirs = [os.path.dirname(os.path.abspath(scene_path))] + [d for d in search_dirs if d]
+    by_file = {}
+    for file_id, path_id in out:
+        by_file.setdefault(file_id, set()).add(path_id)
+    for file_id, pids in by_file.items():
+        if not 0 <= file_id < len(externals): continue
+        shared = scene_path if file_id == 0 else next(
+            (os.path.join(d, os.path.basename(externals[file_id])) for d in dirs
+             if os.path.isfile(os.path.join(d, os.path.basename(externals[file_id])))), None)
+        if not shared: continue
+        try: names = _game_object_names(shared, pids)
+        except Exception: continue
+        for pid in pids: out[(file_id, pid)] = names.get(pid)
+    return out
+
+
+def fleet_icon_tables(dll, files, factories=("FleetModelFactory",), schema=None, search_dirs=()):
+    """Every fleet icon factory table in the given scene files, for `shipdb fleeticons --json` and the editor.
+    files: [(name, path)] where name is the level file name and path the copy to read (work tree or original).
+    Returns [{"file", "source", "factory", "entries": [{"id", "name", "ship", "prefab": [file_id, path_id], "model"}]}]."""
+    schema = schema or Schema(dll)
+    tables = []
+    for name, path in files:
+        try: fdb = Db(dll, path, schema)
+        except (SystemExit, Exception): continue
+        ships = {sh["id"]: sh["name"] for sh in fdb.ships}
+        for factory in factories:
+            try: _buf, _base, fac = load_factory(fdb, path, factory)
+            except LookupError: continue
+            models = fleet_model_names(path, [e["prefab"][1] for e in fac["objects"]], search_dirs)
+            tables.append({"file": name, "source": path, "factory": factory, "entries": [
+                {"id": int(e["id"]), "name": e["name"], "ship": ships.get(e["id"]), "prefab": list(e["prefab"][1]),
+                 "model": models.get(tuple(e["prefab"][1]))} for e in fac["objects"]]})
+    return tables
 
 
 def append_factory_entry(db, data, factory, target_id, target_name, donor_entry):
@@ -684,8 +757,9 @@ def append_ship_image_entry(db, data, target_id, target_name, donor_id):
     raise ValueError("new ShipImageDataTable entry failed verification for ship ID %s" % target_id)
 
 
-def append_ship_factory_entry(db, data, target_id, target_name, asset_name):
-    """Register the battle ship prefab bundle in the scene's ShipFactory."""
+def append_ship_factory_entry(db, data, target_id, target_name, asset_name, *, keep_existing=False):
+    """Register the battle ship prefab bundle in the scene's ShipFactory. keep_existing: a row the ship already has is
+    left alone whatever bundle it names (fleeticon --add-missing without --bundle-name)."""
     data = bytes(data)
     try:
         _buf, base, parsed = parse_factory(db, data, "ShipFactory")
@@ -694,7 +768,7 @@ def append_ship_factory_entry(db, data, target_id, target_name, asset_name):
     entries = parsed.get("objects", [])
     existing = next((entry for entry in entries if int(entry["id"]) == int(target_id)), None)
     if existing is not None:
-        if existing.get("assetName") != str(asset_name):
+        if not keep_existing and existing.get("assetName") != str(asset_name):
             raise ValueError("ShipFactory already maps ship ID %s to bundle %r, not %r" %
                              (target_id, existing.get("assetName"), asset_name))
         return data, False
@@ -1195,7 +1269,7 @@ def squadron_cmd(a):
             continue
         hit = [q for q in sq if key(sel) == "all" or key(sel) in key(q["name"])]
         if not hit: raise SystemExit("no squadron matches %r. Squadrons: %s" % (sel, ", ".join(q["name"] for q in sq)))
-        buf = raw; print("== " + tag)
+        buf = raw; print("== " + tag); names = [q["name"] for q in hit]
         for q in hit:
             c = q["components"]; hull = c["ShipInfo"][3]["MaxHullPoints"]; mc = c["FighterSquadron"][3]["MaxShipCount"]
             changes = {}
@@ -1209,9 +1283,37 @@ def squadron_cmd(a):
             except ValueError as e: raise SystemExit("%s: %s" % (q["name"], e))
             print("\n".join("[ok] " + line for line in log) or "[ok] %s: no change" % q["name"])
         open(os.path.join(outdir, tag), "wb").write(bytes(buf)); done.append(tag)
+        done += mirror_squadron_table(a, S, os.path.dirname(f_), outdir, bytes(buf), names)
     if edits:
         print("\npatched %d file(s): %s\nPatched copies are in %s/ (same file names). Back up the originals, then copy them over." % (len(done), ", ".join(done) or "none", outdir))
-        print("NOTE: level data shows its own hull number for the UI only; battles use these prefab values.")
+        if not any(name.startswith("level") for name in done):
+            print("NOTE: no SquadronDataTable was changed. It holds the fighter count and hull the game's lists show; battles use these prefab values.")
+
+
+def mirror_squadron_table(a, S, folder, outdir, assets, names):
+    """Copy the fighter count and hull of the squadron prefabs `names` into the SquadronDataTable of the level files beside
+    the assets file (what the game's lists show). Returns the names of the level files written."""
+    import re
+    from deadlock_tools import squadrons as sqmod, squadron_table as st
+    loaded = sqmod.load(S, assets); wanted = {}
+    for name in names:
+        d = sqmod.describe(sqmod.find(loaded, name))
+        wanted[d["squadronShipType"]] = {"MaxShipCount": d["count"], "MaxHullPoints": d["hull"]}
+    done, shown = [], False
+    for name in sorted(os.listdir(folder or ".")):
+        if not re.fullmatch(r"level\d+", name): continue
+        with open(chain_source(a, os.path.join(folder, name), outdir, quiet=True), "rb") as stream: data = stream.read()
+        try: found = st.find(S, data)
+        except Exception: continue                           # not a readable level file
+        edits = {k: v for k, v in wanted.items() if any(e["id"] == k for e in found[3]["objects"])} if found else {}
+        if not edits: continue
+        try: new, log = st.apply(S, data, edits)
+        except ValueError as e: raise SystemExit("%s: %s" % (name, e))
+        if new == data: continue
+        if not shown: print("== SquadronDataTable\n" + "\n".join("[ok] " + line for line in log)); shown = True
+        with open(os.path.join(outdir, name), "wb") as stream: stream.write(new)
+        done.append(name)
+    return done
 
 
 def allocation_cmd(a):
@@ -1392,7 +1494,7 @@ def commanders_cmd(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["list", "vet", "show", "set", "setvet", "setxp", "copyvet", "fleeticons", "fleeticon", "munitions", "setmunition", "blueprints", "addblueprint", "addvet", "removevet", "fleetinfo", "setfleetinfo", "skirmishinfo", "setskirmishinfo", "commanders", "setcommanders", "fixspecs", "squadrons", "setsquadron", "allocations", "setallocation", "squadronabilities", "setsquadronability", "addsquadron", "setsquadronbays", "squadronmunitions", "setsquadronmunitions", "squadronresearch", "setsquadronresearch", "addmunition", "jamming", "setjamming", "munitionstats", "setmunitionstats"])
+    ap.add_argument("cmd", choices=["list", "vet", "show", "set", "setvet", "setxp", "copyvet", "fleeticons", "fleeticon", "munitions", "setmunition", "blueprints", "addblueprint", "addvet", "removevet", "fleetinfo", "setfleetinfo", "skirmishinfo", "setskirmishinfo", "commanders", "setcommanders", "fixspecs", "squadrons", "setsquadron", "allocations", "setallocation", "squadronabilities", "setsquadronability", "addsquadron", "setsquadronbays", "squadronmunitions", "setsquadronmunitions", "squadronresearch", "setsquadronresearch", "addmunition", "jamming", "setjamming", "munitionstats", "setmunitionstats", "enemyfleets", "setenemyfleet", "swapenemyship", "setenemyset", "setenemydifficulty", "campaignbalance", "setcampaignbalance", "battlerules", "setbattlerules"])
     ap.prog = "deadlock shipdb"
     ap.add_argument("args", nargs="*", help="the command's own arguments (ship name, field, value ...)")
     config.add_path_args(ap, "levels", "dll", "out")
@@ -1411,6 +1513,7 @@ def main():
     ap.add_argument("--fresh", action="store_true", help="ignore earlier work-tree edits and start again from the original files")
     ap.add_argument("--factory", default="FleetModelFactory", help="FleetModelFactory (war-room fleet icon, default) or ProjectionFactory")
     ap.add_argument("--add-missing", action="store_true", help="fleeticon: append a missing target ship entry, copying the donor prefab pointer")
+    ap.add_argument("--json", action="store_true", help="fleeticons, enemyfleets: print the tables as JSON")
     ap.add_argument("--donor", help="setsquadronability add: squadron prefab to copy the ability from (default: the first that has it)")
     ap.add_argument("--launch-like", help="setsquadronbays: squadron prefab whose launch bays the type should use (default: the stock squadron its name contains)")
     ap.add_argument("--battery", type=float, help="setsquadronability add stealth: battery size (default 100, the Orion's)")
@@ -1442,6 +1545,12 @@ def main():
     if a.cmd in ("jamming", "setjamming"):
         from deadlock_tools import jamming
         jamming.cli(a); return
+    if a.cmd in ("enemyfleets", "setenemyfleet", "swapenemyship", "setenemyset", "setenemydifficulty"):
+        from deadlock_tools import fleets
+        fleets.cli(a); return
+    if a.cmd in ("campaignbalance", "setcampaignbalance", "battlerules", "setbattlerules"):
+        from deadlock_tools import balance
+        balance.cli(a); return
     if a.cmd == "addmunition":
         from deadlock_tools import munition_types
         try: munition_types.cli(a)
@@ -1642,27 +1751,35 @@ def run(a, level0, out):
             if os.path.isdir(pth): files += [os.path.join(pth, name) for name in sorted(os.listdir(pth))
                                             if os.path.isfile(os.path.join(pth, name))]
             else: files.append(pth)
-        factories = ["FleetModelFactory", "ProjectionFactory"] if a.factory.lower() == "all" else [a.factory]
+        factories = list(FLEET_ICON_FACTORIES) if a.factory.lower() == "all" else [a.factory]
+        if a.factory.lower() != "all" and a.factory not in FLEET_ICON_FACTORIES:
+            raise SystemExit("--factory must be FleetModelFactory, ProjectionFactory or all")
         schema = Schema(a.dll)
-        if a.cmd == "fleeticon":
-            if len(rest) != 2: raise SystemExit('usage: shipdb fleeticon "Target ship[,Other target]" "Source ship"')
-            names_t = [x.strip() for x in rest[0].split(",")]; name_s = rest[1]
-            outdir = a.out; os.makedirs(outdir, exist_ok=True)
+        search_dirs = sorted({os.path.dirname(os.path.abspath(f_)) for f_ in files})
+        if a.cmd == "fleeticons":
+            tables = fleet_icon_tables(a.dll, [(os.path.basename(f_), chain_source(a, f_, a.out, quiet=True)) for f_ in files],
+                                       factories, schema, search_dirs)
+            if a.json:
+                import json
+                print(json.dumps({"factories": factories, "tables": tables}, indent=1)); return
+            for t in tables:
+                print("\n%s in %s: %d entries" % (t["factory"], t["source"], len(t["entries"])))
+                for e in t["entries"]:
+                    print("  id %-4s %-24s ship: %-26s prefab file %s path %s%s" % (
+                        e["id"], e["name"], e["ship"] or "?", e["prefab"][0], e["prefab"][1], "  model %s" % e["model"] if e["model"] else ""))
+            return
+        if len(rest) != 2: raise SystemExit('usage: shipdb fleeticon "Target ship[,Other target]" "Source ship"')
+        names_t = [x.strip() for x in rest[0].split(",")]; name_s = rest[1]
+        outdir = a.out; os.makedirs(outdir, exist_ok=True)
         patched = []; skipped = []
         for f_orig in files:
-            f_ = chain_source(a, f_orig, a.out, quiet=a.cmd == "fleeticons")
+            f_ = chain_source(a, f_orig, a.out)
             try: fdb = Db(a.dll, f_, schema)                 # this scene's own ship database
             except (SystemExit, Exception): skipped.append(os.path.basename(f_)); continue
-            ids = {sh["id"]: sh["name"] for sh in fdb.ships}
             buf = None
             for fac_name in factories:
                 try: buf_, base, fac = load_factory(fdb, f_ if buf is None else os.path.join(outdir, os.path.basename(f_)), fac_name)
                 except LookupError: continue
-                if a.cmd == "fleeticons":
-                    print("\n%s in %s: %d entries" % (fac_name, f_, len(fac["objects"])))
-                    for e in fac["objects"]:
-                        print("  id %-4s %-24s ship: %-26s prefab file %s path %s" % (e["id"], e["name"], ids.get(e["id"], "?"), e["prefab"][1][0], e["prefab"][1][1]))
-                    continue
                 src = fdb.find(name_s); by = {e["id"]: e for e in fac["objects"]}
                 if src["id"] not in by: print("[skip] %s: %s has no %s entry" % (f_, src["name"], fac_name)); continue
                 for tn in names_t:
@@ -1684,7 +1801,7 @@ def run(a, level0, out):
                     struct.pack_into("<iq", buf_, pos, *by[src["id"]]["prefab"][1])
                     print("[ok]   %s  %-18s %-24s prefab %s -> %s" % (os.path.basename(f_), fac_name, tgt["name"], old, by[src["id"]]["prefab"][1]))
                 open(os.path.join(outdir, os.path.basename(f_)), "wb").write(buf_); buf = buf_
-            if a.cmd == "fleeticon" and a.add_missing:
+            if a.add_missing:
                 src = fdb.find(name_s)
                 image_data = bytes(buf) if buf is not None else open(f_, "rb").read()
                 image_changed = False
@@ -1701,7 +1818,7 @@ def run(a, level0, out):
                     asset_name = a.bundle_name or "".join(tgt["name"].lower().split())
                     try:
                         image_data, factory_added = append_ship_factory_entry(
-                            fdb, image_data, tgt["id"], tgt["name"], asset_name)
+                            fdb, image_data, tgt["id"], tgt["name"], asset_name, keep_existing=not a.bundle_name)
                     except LookupError:
                         factory_added = False
                     if factory_added:
@@ -1712,10 +1829,9 @@ def run(a, level0, out):
                     buf = image_data
                     open(os.path.join(outdir, os.path.basename(f_)), "wb").write(image_data)
             if buf is not None: patched.append(os.path.basename(f_))
-        if a.cmd == "fleeticon":
-            print("\npatched %d file(s): %s" % (len(patched), ", ".join(patched) or "none"))
-            print("not a war-room scene (left alone): %s" % (", ".join(skipped + [x for x in map(os.path.basename, files) if x not in patched and x not in skipped]) or "none"))
-            print("Patched copies are in %s/ (same file names). Back up the originals, then copy them over." % outdir)
+        print("\npatched %d file(s): %s" % (len(patched), ", ".join(patched) or "none"))
+        print("not a war-room scene (left alone): %s" % (", ".join(skipped + [x for x in map(os.path.basename, files) if x not in patched and x not in skipped]) or "none"))
+        print("Patched copies are in %s/ (same file names). Back up the originals, then copy them over." % outdir)
     elif a.cmd == "setxp":
         rank, xp = int(a.args[0]), int(a.args[1])
         for r in db.res["CrewVeterancyRankInfo"]:

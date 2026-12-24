@@ -5,7 +5,8 @@ which command-line tool does the work. Each tab owns one subject, and each tab h
 subject. Read-only actions (inspect, compare, check) never write.
 
 The header holds the tab bar and **Start from the originals**. That checkbox makes reads and writes start from the
-configured source files instead of the work-tree copies, on every tab that edits level data. **Save ship** and
+configured source files instead of the work-tree copies, on every tab that edits level data. A save made with it ticked
+leaves out earlier work-tree edits in the files it writes, so the box is unticked after every successful save. **Save ship** and
 **Discard changes** appear in the header only on the Ships tab.
 
 ## Ships
@@ -21,13 +22,22 @@ that changed in one go:
 | Weapon layout (Weapon layout view) | same bundle | `/api/bundle/run` → `weapons --mount-layout` |
 | Launch bays, munition launchers, slot removals (Weapon layout view) | same bundle; level slot counts as level edits | `/api/bundle/run` → `weapons --bay-layout` |
 | Custom-module DLL, repair-shortcut assets | `work/BSG_Data/Managed/`, `level3`, `resources.assets` | `/api/editor/update` → `dll patch` + module build |
+| Campaign fleet icon card: icon table, *Use the icon of*, *Create missing entries*, battle bundle name | `level5`, `level85` (FleetModelFactory); ProjectionFactory scenes with that table | read: `/api/fleeticons?factory=` (same data as `shipdb fleeticons --factory F --json`); save: `/api/tools/run fleeticon` → `shipdb fleeticon SHIP SOURCE --factory F [--add-missing] [--bundle-name B]` |
 
 The bundle is written once per save. Prerequisites such as turnaround-repair shortcuts are checked first. Under
 **Saving the bundle**, *Save over the opened bundle file* writes over the source file after copying it to the backups folder.
-Without it, the save goes into the work tree. **Save ship** reloads the saved bundle and retries a failed DLL/UI
-update against that copy. Level edits are staged and verified across every affected file before they are
+Without it, the save goes into the work tree. **Save ship** writes the bundle, the level data and the fleet icon
+first and builds the DLL last, so a failed DLL/UI update does not hold back the other changes. The next **Save ship** retries
+it against the saved bundle. Level edits are staged and verified across every affected file before they are
 promoted to the work tree. If level validation fails, the editor keeps those edits pending with the error visible.
 **Discard changes** throws away pending level, bundle and layout edits.
+
+The **Campaign fleet icon** card shows, per level file, which prefab this ship's entry points at (its model name when
+the shared asset file is in the levels folder, else file/path ids) and which ships share it. Each control maps to
+one `shipdb fleeticon` flag: *Icon table* → `--factory` (FleetModelFactory, ProjectionFactory or all), *Use the icon of*
+→ `SOURCE`, *Create missing entries* → `--add-missing` (ticked by default when the ship has no entry), *Battle bundle
+name* → `--bundle-name`. The pick is a pending change; **Save ship** runs it after any level edits, from the work-tree
+copies. See [game/fleet-icons.md](game/fleet-icons.md).
 To add turnaround repair bays, set **Total turnaround repair bays** under **Installed Abilities → Turnaround Repair Bay**.
 The editor creates the paired modules and actions for **Fighters → Repair Bay**.
 Use **Group existing bays under Fighters → Repair Bay** and save to move the existing bays with their current total.
@@ -41,6 +51,7 @@ Use **Group existing bays under Fighters → Repair Bay** and save to move the e
 | Field groups | level fields; bundle hull & armour and subsystems inside *Hull & armour*; bundle slot controls inside *Carrier & munition slots* | staged for Save ship |
 | Bundle option cards | Ship systems, Custom ship modules (including Armour Repair Drones), and Abilities (including Jamming battery settings, Hull Repair Drones, and RSpam AI ship priorities), Weapons, Output | staged for Save ship |
 | Custom module status | **Installed** modules have settings under **Abilities → Installed abilities**. Select **Available to add** modules in **Custom ship modules** to queue them for the next save. | staged for Save ship |
+| Directional Missile Screen | Add under **Custom ship modules**. Set width, height, offset, capacity, duration, and munition ID under **Abilities → Installed abilities**. | Save ship → `weapons --custom-missile-screen` / `--prefab-fields` |
 | Vortex Crush | Add under **Custom ship modules → Custom vortex crush**. Under **Abilities → Installed abilities → Vortex Crush**, edit targeting, pull, collapse damage, **Hull damage from armour overflow (%)**, cooldown and **Friendly fire**. | staged for Save ship |
 | Drone Resupply | Under **Installed Abilities → Custom drone resupply**, set the Deploy Plating, Hull Repair Drone, and Armour Repair Drone rates together. Use the two repair-drone switches to enable each bank. | staged for Save ship |
 | Flak field | top and side diagram of the zone(s) against the hull (largest hull mesh's bounds, ship scale applied) with drag handles for distance, length and radius; one input per FlakField field with help text; per-turn damage readout at full and 0 Armory health; zone size; Armory FlakDamageRange; stock ships table | `/api/bundle/stats` (read, `flak`); staged for Save ship → `weapons --flak FIELD=VALUE …` |
@@ -63,9 +74,9 @@ Patches that are not tied to one ship or to the commander tree.
 | Control | Endpoint → tool |
 |---|---|
 | Current DLL (built-in patch inventory and configurable patch status) | `/api/dll/check` → `dll check` |
-| Repair action shortcuts, Munition load fix, Start from the original DLL → **Patch DLL** | `/api/dll/patch` → `dll patch --repair-bay-actions/--munition-load [--fresh]` |
+| Repair action shortcuts, Munition load fix, Start from the original DLL → **Patch DLL** | `/api/dll/patch` → `dll patch --repair-bay-actions/--munition-load [--fresh]`; the repair shortcuts also write `level3` and `resources.assets` (key assignments) to the work tree, starting from its copies |
 | Fleet limits: ships per skirmish fleet, extra fleet caps, capital ships per campaign fleet → **Save fleet limits** / **Reset to defaults** | `/api/dll/skirmish`, `/api/dll/skirmish/save` → `deadlock-fleet.txt` (same as `dll patch/revert --skirmish-ships --fleet-caps --campaign-ships`) |
-| **Revert ticked patches** (munition load, repair shortcuts) | `/api/dll/revert` → `dll revert --munition-load/--repair-bay-shortcuts` |
+| **Revert ticked patches** (munition load, repair shortcuts) | `/api/dll/revert` → `dll revert --munition-load/--repair-bay-shortcuts`; reverting the shortcuts also updates `level3` and `resources.assets` |
 
 Commander rank and node patches are on the Commanders tab. The custom-module and commander DLL code is rebuilt
 automatically by Save ship and by Save commander tree.
@@ -78,10 +89,15 @@ Everything about commanders: level tables and the DLL limits that must match the
 |---|---|---|
 | Ranks & command tree | level rank count vs DLL cap and node status (warns on mismatch); ranks to add, XP growth, fleet-size trait every rank; max rank (follows the rank count), command nodes, step, first rank → **Save ranks & command tree**; **Restore DLL defaults** | `/api/tools/run setcommanders` → `shipdb setcommanders`, then `/api/dll/patch` → `dll patch --max-rank --command-nodes …`; `/api/dll/revert` → `dll revert --max-rank --command-nodes` |
 | Rank, XP and leadership table | expands to the read-only listing | `/api/tools/run commanders` → `shipdb commanders` |
-| Create a commander ability | ship stat, **Tylium per turn**, **Cross-Training** for any subsystem, or **Posture Discipline**, bonus, branch, text | staged for Save commander tree |
+| Skill tree rules | **Captain choice** (in list order = game default, or free choice); **Checks** list (live, via `/api/commanders/check`); **Export tree JSON** / **Import tree JSON** (same format as `commanders export/import`) | staged for Save commander tree; `commanders choice`, `commanders tree`, `commanders export/import` |
+| Create a commander ability | ship stat, **Tylium per turn**, **Jump range (campaign map)**, **Cross-Training** for any subsystem, or **Posture Discipline**, bonus, branch, text | staged for Save commander tree; `commanders add` |
 | Tree preview + subsystem choices | add/remove/reorder choices; **Reset lists: each subsystem’s own three skills**; **Restore the game’s original lists**; **Restore loaded tree mapping** | the two reset buttons write immediately: `/api/tools/run fixspecs` → `shipdb fixspecs [--revert-specs]` |
-| Ability effect values | bonus, unlock rank, Captain tree row, display style, flagship, localisation IDs | staged for Save commander tree |
-| **Save commander tree** | writes tables, new abilities, localisation, unlock-rank and tree-row DLL code | `/api/commanders/save` |
+| Ability effect values | bonus, unlock rank, Captain tree row, display style, flagship, localisation IDs | staged for Save commander tree; `commanders set --rank --row` |
+| Ability → **Tree rules** | Requires (multi-select), Requires mode (all / any one), Excludes (multi-select), After this many Captain picks | staged for Save commander tree; `commanders set --requires --mode --excludes --min-picks` |
+| Ability → **Stackable tiers** (custom abilities) | total tiers, bonus of each new tier, ranks between tiers → **Add tiers** | `/api/commanders/tiers` (plan only, staged); `commanders tiers` |
+| Tree preview | rank, row and rules on each node; arrows to prerequisites, dashed lines between exclusive abilities | `commanders tree` |
+| Subsystem choices | the branch lists | staged for Save commander tree; `commanders branch` |
+| **Save commander tree** | writes tables, new abilities, localisation, and the unlock-rank, tree-row and tree-rule DLL code | `/api/commanders/save`; every `commanders` edit saves the same way |
 
 The Command column accepts up to 100 nodes. The editor checks that the first rank plus the spacing across all nodes stays within rank 100 before extending any level tables.
 
@@ -100,11 +116,24 @@ Commander rank extension reports the first rank that exceeds the XP limit. A gro
 | Carrier allocations (which squadrons each carrier may field) | Save allocations | `/api/allocations`, `/api/allocations/save` |
 | Jamming effects (global speed / evasion / accuracy penalty; per squadron type or ship overrides) | Save jamming effects | `/api/jamming`, `/api/jamming/save` → `shipdb setjamming` |
 
+## Game balance
+
+| View | Controls | Endpoint → tool |
+|---|---|---|
+| Enemy fleets | campaign, use and text filters; per fleet: ships (add, copy, remove), squadrons and munitions per slot, survival wave and flags, skirmish, DLC | `/api/fleets`, `/api/fleets/save` → `shipdb enemyfleets`, `setenemyfleet` |
+| — Replace … with …, one in every N | staged for the listed fleets | `/api/fleets/save` → `shipdb swapenemyship` |
+| — Campaign fleet sets | name, story mission, fleet points, fleets; **Add fleet set** | `/api/fleets/save` → `shipdb setenemyset` |
+| — Fleets by difficulty | point multiplier, additional fleets, cap, no cap | `/api/fleets/save` → `shipdb setenemydifficulty` |
+| Campaign balance | colony tylium, starting alliance, alliance changes, repair costs, automatic repairs, officers, emergency jump, trade-ins → **Save campaign balance** | `/api/balance`, `/api/balance/save` (`page: campaign`) → `shipdb setcampaignbalance` |
+| Battle rules | FTL cooldown, boarding penalties, missile order delay, survival repair costs, tactical jump distance → **Save battle rules** | the same with `page: battle` → `shipdb setbattlerules` |
+
+**Save enemy fleets** writes all staged fleet, set and difficulty changes. `--json` on the CLI lists what the pages show.
+
 ## Database
 
 The remaining `shipdb` table commands, grouped by subject: Ships (list, inspect, veterancy, XP per rank, copy
 veterancy), Munitions, Research (list, bulk add), Fleet limits (campaign fleet limits; skirmish fleet size: Show / Change skirmish fleet size → `shipdb skirmishinfo` / `setskirmishinfo`), Fleet map icons, and Squadrons (bulk hull factor). Write
-forms show current values first and have one **Run and save** button. Endpoint: `/api/tools`, `/api/tools/run` →
+forms show current values first and have one **Run and save** button. A save backs up the work files it replaces. Endpoint: `/api/tools`, `/api/tools/run` →
 `shipdb <command>`. The commander commands (`commanders`, `setcommanders`, `fixspecs`) are on the Commanders tab.
 
 ## Localisation
@@ -121,6 +150,14 @@ Endpoint: `/api/armaments`.
 
 Level-data folder, ship-bundle folder, DLL file and work folder: **Save and load**. Endpoint: `/api/config`. Saved in
 `deadlock.json`.
+
+**Application** card:
+
+- **Add to application menu** (Linux only): `/api/launcher/install` → `gui --install-launcher` (`launcher.install`).
+- **Quit editor**: `/api/quit`; the same as Ctrl+C in the terminal.
+
+`gui --reuse` is what the menu entry runs. It opens the editor already running from the same build, found through
+`/api/instance`, and otherwise starts one.
 
 ## CLI features with no GUI control
 
@@ -143,7 +180,7 @@ None. When you add a CLI option, add its control to the tab that owns its subjec
 
 | Control | Endpoint | CLI |
 |---|---|---|
-| DLL → Mechanics | `POST /api/dll/mechanics` and `POST /api/dll/mechanics/save` | `dll mechanics --campaign-refit on --campaign-refit-turns 2 --drone-self-targeting on --magazine-loadout-display on` |
+| DLL → Mechanics | `POST /api/dll/mechanics` and `POST /api/dll/mechanics/save` | `dll mechanics --campaign-refit on --campaign-refit-turns 2 --drone-self-targeting on --magazine-loadout-display on --performance-log on --replay-preloaded-rounds 2` |
 | Installed Abilities → Custom magazine capacity | Save ship stages the loadout preview alongside the DLL | `dll mechanics --magazine-bundle SHIP_BUNDLE` |
 
 Enable Campaign Mk II refit on the DLL page, then right-click the **ship name** of an eligible Jupiter or Mercury in the campaign fleet panel. Set **Refit downtime in campaign turns** from 0 to 99. Timed refits appear in the construction queue and return through the shipyard. Save the campaign as usual.

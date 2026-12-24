@@ -1,8 +1,10 @@
 using System.Reflection;
 using BlackLab.Foundation;
+using FullSerializer;
 using UnityEngine;
 
 /// <summary>Rebuilds destroyed child squadrons after a configurable number of battle ticks.</summary>
+[fsObject(MemberSerialization = fsMemberSerialization.OptIn)]
 public sealed class CustomSquadronReplacementModule : EventReceiverBehaviour
 {
     private const BindingFlags InstanceMethods = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
@@ -21,11 +23,11 @@ public sealed class CustomSquadronReplacementModule : EventReceiverBehaviour
     private static readonly MethodInfo SetWeaponMode = typeof(ShipInfo).GetMethod("ChangeWeaponsMode", InstanceMethods);
     private const int StatusUnlaunched = 1;              // FighterSquadron status enum: 1 Unlaunched (docked), 5 Destroyed
     private const int EventFightersDocked = 26;          // HMFMLKKCBDN.FightersDocked
-    [SerializeField] public float baseTicksPerReplacement = 5f;
-    [SerializeField] public float modifierRate = 1.0f;
-    [SerializeField] public int modifierField = (int)FEDNAJLFKEF.SquadronRepair;
+    [SerializeField, fsIgnore] public float baseTicksPerReplacement = 5f;
+    [SerializeField, fsIgnore] public float modifierRate = 1.0f;
+    [SerializeField, fsIgnore] public int modifierField = (int)FEDNAJLFKEF.SquadronRepair;
 
-    private float replacementProgress;
+    [fsProperty] private float replacementProgress;
     private ShipInfo ship;
     private ShipDataTable shipData;
     private BattleManager battle;

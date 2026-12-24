@@ -307,6 +307,8 @@ BUILT_IN_PATCHES = (
     ("Crew subsystem modifiers", (b"CustomSubsystemModifiers",)),
     ("Module subsystem scaling", (b"CustomModuleSubsystems",)),
     ("Custom jamming", (b"CustomJamming",)),
+    ("Battle performance log", (b"CustomPerformanceLog",)),
+    ("Replay round memory limit", (b"CustomReplayMemory",)),
     ("Stealth targeting fallback", (b"CustomStealthFallback",)),
     ("Custom magazine and loadout preview", (b"CustomMagazineCapacityModule", b"LoadoutStats")),
     ("Mercury Mk II salvo timing", (b"FitMercurySalvoDelay",)),
@@ -317,6 +319,7 @@ BUILT_IN_PATCHES = (
     ("Instant Plating", (b"CustomInstantPlatingModule", b"CustomInstantPlatingAction")),
     ("EMP Pulse", (b"CustomEmpPulseModule", b"CustomEmpPulseAction")),
     ("Targeted EMP", (b"CustomTargetedEmpModule", b"CustomTargetedEmpAction")),
+    ("Directional Missile Screen", (b"CustomMissileScreenModule", b"CustomMissileScreenAction")),
     ("Vortex Crush", (b"CustomVortexCrushModule", b"CustomVortexCrushAction")),
 )
 
@@ -380,6 +383,10 @@ def mechanics_command(argv):
     parser.add_argument("--campaign-refit-turns", type=int, choices=range(100), metavar="0–99")
     parser.add_argument("--drone-self-targeting", choices=("on", "off"))
     parser.add_argument("--magazine-loadout-display", choices=("on", "off"))
+    parser.add_argument("--performance-log", choices=("on", "off"),
+                        help="write battle timings to deadlock-performance-*.csv beside the game's output_log.txt")
+    parser.add_argument("--replay-preloaded-rounds", type=int, choices=range(1, 11), metavar="1–10",
+                        help="battle replay rounds kept in memory (the game keeps 4; older rounds reload from disk)")
     parser.add_argument("--magazine-bundle", metavar="SHIP_BUNDLE",
                         help="write the loadout preview for an edited ship bundle")
     args = parser.parse_args(argv)
@@ -389,8 +396,9 @@ def mechanics_command(argv):
     settings = mechanics.read(path if path.is_file() or not game else Path(game) / mechanics.FILE)
     changes = {key: getattr(args, key) == "on" for key, default in mechanics.DEFAULTS.items()
                if type(default) is bool and getattr(args, key) is not None}
-    if args.campaign_refit_turns is not None:
-        changes["campaign_refit_turns"] = args.campaign_refit_turns
+    for key in mechanics.INTEGERS:
+        if getattr(args, key) is not None:
+            changes[key] = getattr(args, key)
     if changes:
         settings.update(changes)
         mechanics.write(path, settings)

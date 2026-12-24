@@ -65,6 +65,9 @@ alone. Rank, command-node and munition-load patches find their sites by byte pat
 
 The level DataTables hold subsystem-to-ability choice arrays, `CaptainSkill` definitions, and `CommanderSpecialisationBonusAmount` values. The Commanders page reads all ability records in the configured level data, reallocates subsystem choices, edits bonuses/display/localization metadata, and provides separate scroll areas for the tree, choices, and ability list. Each ability can be assigned an unlock rank. The game DLL originally uses a three-entry, slot-indexed rank array; the per-ability hook now also handles branches with more than three choices, falling back to the last vanilla gate for additional entries. This matters for the GOG CIC branch, which has four choices (including `Gift of Olympus`); without the hook its fourth choice indexes beyond the game's three rank gates and can prevent the branch from rendering. The editor now builds that hook automatically when a saved branch has more than three choices, even if no custom unlock rank was assigned. Rank assignments are saved in `.deadlock-tools/commander_ability_levels.json`. The shared Command-column node schedule remains controlled separately by DLL settings. The editor can create custom flat or percentage modifiers for native ship-stat paths; each gets a unique serialized ID, a bonus row, localized title/description strings, and a matching DLL stat hook. Economy, leadership, and XP effects are not exposed as custom stat modifiers. Saves update matching level tables and work-tree DLL/resources files with backups. New abilities and their presentation still need an in-campaign check.
 
+How the game promotes officers, and how the tree rules (prerequisites, exclusions, branch depth, free choice)
+hook into it, is in [game/commanders.md](game/commanders.md).
+
 Captain ability rows normally come from the same native rank value used by the unlock gate.
 `PromotionSelectWidget.PJOOHKHGGFA` uses that value to add blank widgets ahead of the Captain node.
 The row override intercepts that presentation call only. The promotion widget orders Captain nodes
@@ -124,3 +127,30 @@ when the active CIC branch explicitly offers Charismatic. Existing saves already
 migration need the missing ability restored separately.
 
 Extended Command trees can contain more nodes than the serialized `CommandSkills` array has icon records. The Academy's `SkillSelectWidget` indexes that array by display row. The patched widget reuses the last serialized icon for extra rows and keeps their actual Command rank for labels and fleet points. The Respec button is placed after tree configuration and again when the tree first awakens if it was configured while inactive.
+
+
+## Directional Missile Screen
+
+The bundle stores `CustomMissileScreenModule` on the ship and an Abilities-menu
+`CustomMissileScreenAction`. The PCM location picker supplies a direction from the
+ship. Its dominant local horizontal axis selects port, starboard, bow, or stern.
+The outline uses the ship transform and the movement agent's end pose when it
+reports a path. The default rectangle is 300 × 180 units, offset 150 units
+from the ship centre, with eight interceptions across one battle turn.
+
+`Missile.Tick` calls the virtual `MissileMover.Tick`. The mover's end positions
+before and after that call delimit the simulation step. The missile transform
+itself is advanced by `Missile.Update` through `MissileMover.Move`, so testing the
+transform immediately after the mover tick would miss crossings. The screen
+tests outside-to-inside segment crossings against the rectangle in ship-local
+coordinates and picks the earliest eligible crossing. It compares the native
+detectable projectile team with the screened ship's team. Destruction uses the
+same `KFILMGGOJGD.DELEDBGFLCP` call as native flak. Guidance value 4 is excluded
+because the native destruction method returns immediately for it. One capacity
+pool is carried across all turns of an activation.
+
+## Enemy fleets, campaign balance and battle saves
+
+- [game/enemy-fleets.md](game/enemy-fleets.md): where computer fleets are stored and how the campaign picks one.
+- [game/campaign-balance.md](game/campaign-balance.md): the strategic-map and battle-rule numbers.
+- [game/battle-saves.md](game/battle-saves.md): what a mid-battle save keeps, and the rules for custom modules.

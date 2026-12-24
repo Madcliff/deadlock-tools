@@ -1,19 +1,21 @@
 using System.Collections.Generic;
 using System.Reflection;
 using BlackLab.Foundation;
+using FullSerializer;
 using UnityEngine;
 
 /// <summary>A point-targeted gravity field active during turn movement.</summary>
+[fsObject(MemberSerialization = fsMemberSerialization.OptIn)]
 public sealed class CustomVortexCrushModule : EventReceiverBehaviour, ADEMJMJBKOI, FNHOFNEHIPA
 {
-    [SerializeField] public float targetRange = 4000f;
-    [SerializeField] public float radius = 500f;
-    [SerializeField] public float pullPerTick = 2f;
-    [SerializeField] public float squadronPullMultiplier = 2f;
-    [SerializeField] public float collapseDamage = 40f;
-    [SerializeField] public int cooldownTurns = 2;
-    [SerializeField] public bool friendlyFire = true;
-    [SerializeField] public float hullOverflowPercent = 25f;
+    [SerializeField, fsIgnore] public float targetRange = 4000f;
+    [SerializeField, fsIgnore] public float radius = 500f;
+    [SerializeField, fsIgnore] public float pullPerTick = 2f;
+    [SerializeField, fsIgnore] public float squadronPullMultiplier = 2f;
+    [SerializeField, fsIgnore] public float collapseDamage = 40f;
+    [SerializeField, fsIgnore] public int cooldownTurns = 2;
+    [SerializeField, fsIgnore] public bool friendlyFire = true;
+    [SerializeField, fsIgnore] public float hullOverflowPercent = 25f;
 
     private float EffectiveRadius => CustomModuleSubsystems.Scale(radius, this, CustomModuleSubsystems.VortexRadius);
 
@@ -28,10 +30,10 @@ public sealed class CustomVortexCrushModule : EventReceiverBehaviour, ADEMJMJBKO
     private ShipInfo source;
     private BattleManager battle;
     private StartEndSimulationEventProxy simulationEvents;
-    private Vector3 centre;
-    private int lastUsedRound = int.MinValue;
+    [fsProperty] private Vector3 centre;
+    [fsProperty] private int lastUsedRound = int.MinValue;
     private bool selecting;
-    private bool queued;
+    [fsProperty] private bool queued;
 
     public bool IsQueued => queued;
 
@@ -41,6 +43,13 @@ public sealed class CustomVortexCrushModule : EventReceiverBehaviour, ADEMJMJBKO
         source = GetComponent<ShipInfo>();
         simulationEvents = RefMan.GetBehaviour<StartEndSimulationEventProxy>(false, false, false);
         if (simulationEvents != null) simulationEvents.Subscribe(this);
+    }
+
+    /// <summary>A battle loaded from a save keeps a queued vortex; only the scene reference has to be found again.</summary>
+    public override void OnResumeMission()
+    {
+        base.OnResumeMission();
+        battle = RefMan.GetBehaviour<BattleManager>(false, false, false);
     }
 
     protected override void OnDestroy()
