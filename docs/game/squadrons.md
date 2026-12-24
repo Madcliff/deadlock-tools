@@ -98,7 +98,7 @@ number as the prefab's `FighterSquadron.SquadronShipType`).
 | `PointValue`, `SupplyCostPerFighter`, `SurvivalCostPerFighter`, `XP` | fleet points and campaign costs |
 | `DefaultGroup`, `MoveOnLaunch` | launch behaviour |
 | `includedInMultiplayer`, `IncludedInCodex` | list membership; types with neither are story-only (delivery/messenger/engineer/signals raptors ...) |
-| `MaxShipCount`, `MaxHullPoints` | a level-side copy of the prefab values, used by the UI; the GUI keeps them in step when you save squadron prefabs |
+| `MaxShipCount`, `MaxHullPoints` | a level-side copy of the prefab values, used by the UI; the GUI and `shipdb setsquadron` keep them in step when you save squadron prefabs |
 | `descriptionID`, `descriptionHeaderID`, `descriptionBodyID`, `Icon`, `WeaponType` | text IDs, icon sprite, weapon type |
 
 The table also has global squadron-behaviour settings: `dradisBlipTicks` 120, `squadronToCapitalSlowDownSpeed` 2,

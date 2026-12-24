@@ -7,12 +7,17 @@ from deadlock_tools import shipdb as sd
 CUSTOM_ID_BASE = 1000
 CUSTOM_SLOT_COUNT = 10
 TYLIUM_TARGET = 30
+JUMP_RANGE_TARGET = 31          # extra campaign-map jumps when FTL range is limited (IDs 4100-4109)
+MAX_EXTRA_JUMPS = 10            # CustomCommanderStatModifiers.MaxExtraJumps
 CROSS_TRAINING_BASE = 40
 CROSS_TRAINING_END = 47
 POSTURE_DISCIPLINE_TARGET = 47
 POSTURE_DISCIPLINE_EFFECT = "Posture Discipline"
 TYLIUM_EFFECT = "Tylium per turn"
+JUMP_RANGE_EFFECT = "Jump range"
 DISPLAY_TYPES = {"flat": 0, "percentage": 1}
+JUMP_RANGE_MESSAGE = ("Jump range requires a whole number of extra jumps from 1 to %d and applies to the officer's fleet"
+                      % MAX_EXTRA_JUMPS)
 
 
 def _custom_id(target, mode, flagship, slot):
@@ -21,8 +26,9 @@ def _custom_id(target, mode, flagship, slot):
 
 def _decode_custom_id(ability_id):
     offset = int(ability_id) - CUSTOM_ID_BASE
-    if TYLIUM_TARGET * 100 <= offset < TYLIUM_TARGET * 100 + CUSTOM_SLOT_COUNT:
-        return {"target": TYLIUM_TARGET, "mode": "flat", "flagship": False, "slot": offset % 100}
+    for flat_target in (TYLIUM_TARGET, JUMP_RANGE_TARGET):
+        if flat_target * 100 <= offset < flat_target * 100 + CUSTOM_SLOT_COUNT:
+            return {"target": flat_target, "mode": "flat", "flagship": False, "slot": offset % 100}
     target, suffix = divmod(offset, 100)
     if CROSS_TRAINING_BASE <= target <= POSTURE_DISCIPLINE_TARGET and 20 <= suffix < 30:
         return {"target": target, "mode": "percentage", "flagship": False, "slot": suffix - 20}
@@ -76,6 +82,7 @@ def read(data, schema):
             "id": ability_id,
             "name": item["name"] or skill_names.get(ability_id, "Ability %d" % ability_id),
             "effect": ((TYLIUM_EFFECT if custom["target"] == TYLIUM_TARGET else
+                        JUMP_RANGE_EFFECT if custom["target"] == JUMP_RANGE_TARGET else
                         POSTURE_DISCIPLINE_EFFECT if custom["target"] == POSTURE_DISCIPLINE_TARGET else
                         "Cross-Training · " + subsystem_names.get(custom["target"] - CROSS_TRAINING_BASE, "Subsystem")
                         if CROSS_TRAINING_BASE <= custom["target"] < CROSS_TRAINING_END else skill_names.get(custom["target"], "Unknown") + " · " + custom["mode"])
@@ -133,6 +140,9 @@ def edit(data, schema, assignments, ability_edits, new_abilities=None):
         if target == TYLIUM_TARGET:
             if mode != "flat" or flagship is not False or not 0 <= bonus <= 1_000_000 or not bonus.is_integer():
                 raise ValueError("Tylium per turn requires a whole number from 0 to 1000000 and applies to the officer's fleet")
+        elif target == JUMP_RANGE_TARGET:
+            if mode != "flat" or flagship is not False or not 1 <= bonus <= MAX_EXTRA_JUMPS or not bonus.is_integer():
+                raise ValueError(JUMP_RANGE_MESSAGE)
         elif CROSS_TRAINING_BASE <= target < CROSS_TRAINING_END:
             if mode != "percentage" or flagship is not False or not 0 <= bonus <= 1:
                 raise ValueError("Cross-Training requires a fleet-wide Fleet Strength share from 0 to 1.")
@@ -140,7 +150,7 @@ def edit(data, schema, assignments, ability_edits, new_abilities=None):
             if mode != "percentage" or flagship is not False or not 0 <= bonus <= 1:
                 raise ValueError("Posture Discipline requires a fleet-wide penalty reduction from 0 to 1.")
         elif target not in skill_names or not 3 <= target <= 20:
-            raise ValueError("choose a supported ship stat, Tylium per turn, Cross-Training, or Posture Discipline")
+            raise ValueError("choose a supported ship stat, Tylium per turn, Jump range, Cross-Training, or Posture Discipline")
         if mode not in DISPLAY_TYPES or not isinstance(flagship, bool):
             raise ValueError("new effect mode must be flat or percentage and flagship must be true or false")
         if not name or len(name) > 80:
@@ -197,6 +207,10 @@ def edit(data, schema, assignments, ability_edits, new_abilities=None):
             not 0 <= bonus <= 1_000_000 or not bonus.is_integer() or display_type != 0 or flagship is not False
         ):
             raise ValueError("Tylium per turn requires a whole number from 0 to 1000000 and applies to the officer's fleet")
+        if base_values["target"] == JUMP_RANGE_TARGET and _decode_custom_id(ability_id) and (
+            not 1 <= bonus <= MAX_EXTRA_JUMPS or not bonus.is_integer() or display_type != 0 or flagship is not False
+        ):
+            raise ValueError(JUMP_RANGE_MESSAGE)
         if _decode_custom_id(ability_id) and CROSS_TRAINING_BASE <= base_values["target"] < CROSS_TRAINING_END and (
             not 0 <= bonus <= 1 or display_type != 1 or flagship is not False
         ):

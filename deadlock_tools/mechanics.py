@@ -5,13 +5,25 @@ import tempfile
 from pathlib import Path
 
 FILE = "deadlock-mechanics.txt"
-DEFAULTS = {"campaign_refit": False, "campaign_refit_turns": 2, "drone_self_targeting": True, "magazine_loadout_display": True}
+DEFAULTS = {"campaign_refit": False, "campaign_refit_turns": 2, "drone_self_targeting": True, "magazine_loadout_display": True,
+            "performance_log": False, "replay_preloaded_rounds": 2}
+INTEGERS = ("campaign_refit_turns", "replay_preloaded_rounds")
 
 
 def refit_turns(value):
     if type(value) is not int or not 0 <= value <= 99:
         raise ValueError("Refit downtime must be a whole number from 0 to 99")
     return value
+
+
+def preloaded_rounds(value):
+    if type(value) is not int or not 1 <= value <= 10:
+        raise ValueError("Replay rounds kept in memory must be a whole number from 1 to 10")
+    return value
+
+
+def check_integer(key, value):
+    return refit_turns(value) if key == "campaign_refit_turns" else preloaded_rounds(value)
 
 
 def read(path):
@@ -21,9 +33,9 @@ def read(path):
             words = line.split()
             if len(words) == 2 and words[0] in settings and words[1] in ("on", "off"):
                 settings[words[0]] = words[1] == "on"
-            elif len(words) == 2 and words[0] == "campaign_refit_turns":
+            elif len(words) == 2 and words[0] in INTEGERS:
                 try:
-                    settings[words[0]] = refit_turns(int(words[1]))
+                    settings[words[0]] = check_integer(words[0], int(words[1]))
                 except ValueError:
                     pass
     return settings
@@ -38,8 +50,8 @@ def write(path, settings):
         try:
             for key in DEFAULTS:
                 value = settings.get(key, DEFAULTS[key])
-                if key == "campaign_refit_turns":
-                    value = str(refit_turns(value))
+                if key in INTEGERS:
+                    value = str(check_integer(key, value))
                 else:
                     value = "on" if value else "off"
                 stream.write(f"{key} {value}\n")

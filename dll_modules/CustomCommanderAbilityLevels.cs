@@ -51,6 +51,79 @@ public static class CustomCommanderAbilityLevels
         }
     }
 
+    // ---- Skill-tree rules: prerequisites, exclusions, branch depth, free choice ----
+
+    /// <summary>True when any Captain node may be bought once its rank and rules are met.
+    /// The game's own promotion screen only offers the first unowned Captain node in list order.</summary>
+    public static bool FreeCaptainChoice()
+    {
+        return false; // GENERATED_FREE_CHOICE
+    }
+
+    public static bool HasTreeRules()
+    {
+        return false; // GENERATED_HAS_RULES
+    }
+
+    static bool Owns(List<EAMANNMIMLO> owned, int abilityId)
+    {
+        for (int i = 0; i < owned.Count; i++)
+            if ((int)owned[i] == abilityId) return true;
+        return false;
+    }
+
+    /// <summary>Whether an officer who owns these Captain abilities may take this one.</summary>
+    public static bool MeetsTreeRules(List<EAMANNMIMLO> owned, int abilityId)
+    {
+        if (owned == null) owned = new List<EAMANNMIMLO>();
+        switch (abilityId)
+        {
+            // GENERATED_RULE_CASES
+            default: return true;
+        }
+    }
+
+    /// <summary>Removes Captain offers whose rules are not met (promotion AI and Academy respec).</summary>
+    public static List<EAMANNMIMLO> FilterOffers(List<EAMANNMIMLO> offers, CommanderData commander)
+    {
+        if (offers == null || commander == null || !HasTreeRules()) return offers;
+        for (int i = offers.Count - 1; i >= 0; i--)
+            if (!MeetsTreeRules(commander.Specialisations, (int)offers[i])) offers.RemoveAt(i);
+        return offers;
+    }
+
+    private static readonly MethodInfo SkillState = typeof(BJNEBLFPIBA).GetMethod("GEPGGBJHLFM");
+    private static readonly MethodInfo SetSkillState = typeof(BJNEBLFPIBA).GetMethod("LEPLBAFABII");
+
+    /// <summary>Recomputes the Captain column's Locked/Unlocked states of the promotion tree.</summary>
+    public static List<BJNEBLFPIBA> ApplyTreeStates(List<BJNEBLFPIBA> nodes, CommanderData commander)
+    {
+        bool free = FreeCaptainChoice();
+        if (nodes == null || commander == null || (!free && !HasTreeRules())) return nodes;
+        var owned = commander.Specialisations ?? new List<EAMANNMIMLO>();
+        int reach = commander.Rank + 1;
+        bool offered = false;
+        foreach (var node in nodes)
+        {
+            if ((int)(GODMLLCBJAN)SkillColumn.Invoke(node, null) != 2) continue;
+            int state = System.Convert.ToInt32(SkillState.Invoke(node, null));
+            int ability = (int)(EAMANNMIMLO)SkillAbility.Invoke(node, null);
+            int next;
+            // The game marks an owned node Locked when an earlier node is still open;
+            // owned nodes are always shown as Purchased here.
+            if (Owns(owned, ability)) next = 2;
+            else
+            {
+                bool eligible = (int)SkillRank.Invoke(node, null) <= reach && MeetsTreeRules(owned, ability);
+                next = eligible && (free || !offered) ? 1 : 0;
+                if (eligible) offered = true;
+            }
+            if (next != state)
+                SetSkillState.Invoke(node, new object[] { System.Enum.ToObject(SetSkillState.GetParameters()[0].ParameterType, next) });
+        }
+        return nodes;
+    }
+
     private static readonly MethodInfo SkillAbility = typeof(BJNEBLFPIBA).GetMethod("BEMDNJAFEHN");
     private static readonly MethodInfo SkillRank = typeof(BJNEBLFPIBA).GetMethod("IOFKMKOBDJO");
     private static readonly MethodInfo SkillColumn = typeof(BJNEBLFPIBA).GetMethod("CIIPECNLJNN");

@@ -46,6 +46,67 @@ public static class CustomCommanderStatModifiers
         }
     }
 
+    // ---- Jump range: extra campaign-map hops when the campaign limits FTL range ----
+    private const int JumpRangeSkillBase = 4100;   // 1000 + target 31 * 100, flat, fleet-wide, slots 0-9
+    public const int MaxExtraJumps = 10;
+    private static readonly FieldInfo DestinationGraph = typeof(WarRoomInputContextSelectDestination).GetField(
+        "BBIBNDMLGPI", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+    private static readonly FieldInfo DestinationFleet = typeof(WarRoomInputContextSelectDestination).GetField(
+        "LBDMFONFDOJ", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+
+    /// <summary>Extra jumps the fleet's officer grants: the sum of the owned jump-range abilities' bonuses.</summary>
+    public static int ExtraJumps(FleetGroup fleet)
+    {
+        var officer = fleet == null ? null : fleet.Commander;
+        if (officer == null || officer.Specialisations == null) return 0;
+        var tables = RefMan.GetBehaviour<DataTables>(false, false, false);
+        if (tables == null || tables.CommanderSpecialisationBonusAmount == null) return 0;
+        float total = 0f;
+        foreach (var bonus in tables.CommanderSpecialisationBonusAmount)
+        {
+            int id = (int)bonus.Specialisation;
+            if (id < JumpRangeSkillBase || id >= JumpRangeSkillBase + SlotsPerSetting) continue;
+            if (officer.Specialisations.Contains(bonus.Specialisation)) total += bonus.BonusAmount;
+        }
+        return Mathf.Clamp(Mathf.RoundToInt(total), 0, MaxExtraJumps);
+    }
+
+    /// <summary>Whether a destination is at most hops jumps away along the campaign node graph.</summary>
+    public static bool WithinJumps(NavigationNodeGraph graph, int from, int to, int hops)
+    {
+        if (graph == null || hops < 1) return false;
+        var seen = new HashSet<int>();
+        var frontier = new List<int>();
+        seen.Add(from);
+        frontier.Add(from);
+        for (int step = 0; step < hops && frontier.Count > 0; step++)
+        {
+            var next = new List<int>();
+            foreach (int id in frontier)
+            {
+                var node = graph.GetNode(id);
+                if (node == null || node.To == null) continue;
+                foreach (var anchor in node.To)
+                {
+                    if (anchor == null || !seen.Add(anchor.AnchorId)) continue;
+                    if (anchor.AnchorId == to) return true;
+                    next.Add(anchor.AnchorId);
+                }
+            }
+            frontier = next;
+        }
+        return false;
+    }
+
+    /// <summary>Replaces the War Room's "neighbouring node only" result when FTL range is limited.</summary>
+    public static bool ExtendJumpRange(bool adjacent, WarRoomInputContextSelectDestination context, int from, AnchorPoint to)
+    {
+        if (adjacent || context == null || to == null) return adjacent;
+        int extra = ExtraJumps(DestinationFleet.GetValue(context) as FleetGroup);
+        if (extra <= 0) return false;
+        return WithinJumps(DestinationGraph.GetValue(context) as NavigationNodeGraph, from, to.AnchorId, 1 + extra);
+    }
+
     private const int CrossTrainingBase = 5020;
     private const ALIHNIHODGD CrossTrainingEffect = (ALIHNIHODGD)2;
     private static readonly MethodInfo GetOfficer = typeof(FleetCommander).GetMethod("get_CommanderData");
