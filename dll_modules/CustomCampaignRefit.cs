@@ -13,6 +13,8 @@ public sealed class CustomCampaignRefit : MonoBehaviour, IPointerClickHandler
     private static readonly bool SelfTargetEnabled = !ReadOption("drone_self_targeting off");
     private static readonly bool MagazinePreviewEnabled = !ReadOption("magazine_loadout_display off");
     private static readonly int Downtime = ReadDowntime();
+    // "FROM:TO,FROM:TO" ship type IDs, or "none"; without the line, the Mk II upgrades
+    private static readonly string RefitPairs = ReadPairs();
     private const BindingFlags InstanceMembers = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     private static readonly MethodInfo AllowEditing = typeof(ShipInfoWidget).GetMethod("get_AllowEditing", InstanceMembers);
     private static readonly MethodInfo GetFleet = typeof(ShipInfoWidget).GetMethod("get_Fleet", InstanceMembers);
@@ -52,6 +54,32 @@ public sealed class CustomCampaignRefit : MonoBehaviour, IPointerClickHandler
         return 2;
     }
 
+    private static string ReadPairs()
+    {
+        const string key = "campaign_refit_pairs ";
+        try
+        {
+            if (File.Exists(OptionsPath))
+                foreach (string line in File.ReadAllLines(OptionsPath))
+                    if (line.StartsWith(key, StringComparison.Ordinal)) return line.Substring(key.Length).Trim();
+        }
+        catch (IOException) {}
+        catch (UnauthorizedAccessException) {}
+        return "0:24,29:206";
+    }
+
+    /// <summary>The ship type ID a ship type refits to, or -1 when it has no refit.</summary>
+    public static int TargetType(int shipType)
+    {
+        foreach (string pair in RefitPairs.Split(','))
+        {
+            int colon = pair.IndexOf(':'), from, to;
+            if (colon > 0 && int.TryParse(pair.Substring(0, colon), out from) && from == shipType &&
+                int.TryParse(pair.Substring(colon + 1), out to) && to >= 0 && to != from) return to;
+        }
+        return -1;
+    }
+
     private static CampaignState.CampaignFleetGroups ColonialGroups(CampaignState campaign)
     {
         if (campaign == null || campaign.FactionFleetGroups == null) return null;
@@ -81,8 +109,15 @@ public sealed class CustomCampaignRefit : MonoBehaviour, IPointerClickHandler
         return true;
     }
 
-    private string QueueBlockReason(FleetShip ship, CampaignState campaign)
+    private string BlockReason(FleetShip ship, ShipDataTableObject target, CampaignState campaign, ShipDataTable ships)
     {
+        if (Downtime == 0)
+        {
+            // An in-place change between the support slot and the capital slots could overfill the fleet.
+            bool support = ships.Find(ship.ShipType).SupportSlotPriority > 0;
+            return support == target.SupportSlotPriority > 0 ? null :
+                "Refits between a support ship and a combat ship need a refit downtime of at least 1 turn.";
+        }
         var fleet = (FleetGroup)GetFleet.Invoke(widget, null);
         var groups = ColonialGroups(campaign);
         if (fleet.FleetShips.Count <= 1 || ship.PreventTransferring || ship.AlwaysFlagship)
@@ -120,18 +155,15 @@ public sealed class CustomCampaignRefit : MonoBehaviour, IPointerClickHandler
             fleet.FleetShips == null || !fleet.FleetShips.Contains(ship) || ships.Find(ship.ShipType) == null)
             return null;
 
-        NDBFKAOICBG target;
-        if (ship.ShipType == NDBFKAOICBG.ColonialBattlestarJupiter)
-            target = NDBFKAOICBG.ColonialBattlestarJupiterMk2;
-        else if (ship.ShipType == NDBFKAOICBG.ColonialBattlestarMercury)
-            target = (NDBFKAOICBG)206;
-        else return null;
-
+        int targetType = TargetType((int)ship.ShipType);
+        if (targetType < 0) return null;
+        var target = (NDBFKAOICBG)targetType;
         if (!Enum.IsDefined(typeof(NDBFKAOICBG), target) || campaign.UnlockedShips == null ||
             Array.IndexOf(campaign.UnlockedShips, target) < 0) return null;
         var data = ships.Find(target);
         var drm = RefMan.GetBehaviour<DRMManager>(false, false, false);
-        if (data == null || drm == null || !drm.IsDLCAuthorised(data.DLCRequired)) return null;
+        if (data == null || data.Faction != HNJPANPFAEO.Colonial || data.AlwaysFlagship ||
+            data.ShipClass == PGHFLKNAJDF.Squadron || drm == null || !drm.IsDLCAuthorised(data.DLCRequired)) return null;
         return data;
     }
 
@@ -148,7 +180,8 @@ public sealed class CustomCampaignRefit : MonoBehaviour, IPointerClickHandler
         var dialog = RefMan.GetBehaviour<DialogPanel>(false, false, false);
         if (dialog == null) return;
         int cost = Mathf.Max(0, target.BuildCost - ships.Find(ship.ShipType).BuildCost);
-        string variant = ship.ShipType == NDBFKAOICBG.ColonialBattlestarJupiter ? "Jupiter Mk II" : "Mercury Mk II";
+        string variant = target.Description;
+        if (string.IsNullOrEmpty(variant)) variant = "a new hull";
         if (campaign.Tylium < cost)
         {
             dialog.ShowConfirmationDialog("Refit to " + variant, "Requires " + cost + " Tylium.");
@@ -159,7 +192,7 @@ public sealed class CustomCampaignRefit : MonoBehaviour, IPointerClickHandler
             dialog.ShowConfirmationDialog("Refit to " + variant, "This upgrade would exceed the fleet's point limit.");
             return;
         }
-        string blocked = Downtime > 0 ? QueueBlockReason(ship, campaign) : null;
+        string blocked = BlockReason(ship, target, campaign, ships);
         if (blocked != null)
         {
             dialog.ShowConfirmationDialog("Refit to " + variant, blocked);
@@ -181,6 +214,28 @@ public sealed class CustomCampaignRefit : MonoBehaviour, IPointerClickHandler
         if (fleet == null || warRoom == null || tables == null) return false;
         int pointIncrease = target.FleetPointValue - ships.Find(ship.ShipType).FleetPointValue;
         return pointIncrease <= 0 || fleet.IKIMFLEMJBL(ships) + pointIncrease <= fleet.FFMAPOBJLPC(warRoom, tables);
+    }
+
+    /// <summary>Saved damage, reduced to the same share of a weaker target's points: the game subtracts it from the
+    /// maximum, so the raw value could destroy the ship.</summary>
+    public static float ScaleDamage(float damage, float oldMaximum, float newMaximum)
+    {
+        if (newMaximum >= oldMaximum) return damage;
+        return newMaximum <= 0f ? 0f : damage * (newMaximum / oldMaximum);
+    }
+
+    private static void CarryDamage(FleetShip ship, FleetShip upgraded, ShipDataTableObject from, ShipDataTableObject to)
+    {
+        upgraded.HullDamage = ScaleDamage(ship.HullDamage, from.MaxHullPoints, to.MaxHullPoints);
+        if (ship.ArmorDamageList != null)
+        {
+            upgraded.ArmorDamageList = (float[])ship.ArmorDamageList.Clone();
+            for (int i = 0; i < upgraded.ArmorDamageList.Length && i < 6; i++)
+                upgraded.ArmorDamageList[i] = ScaleDamage(ship.ArmorDamageList[i],
+                    BDCIFOMGFOM.EGKCFCPHAFK(from, (PPMHACCLPHE)i), BDCIFOMGFOM.EGKCFCPHAFK(to, (PPMHACCLPHE)i));
+        }
+        // Damage marks are placed on the old hull's shape.
+        upgraded.DamageDecalList = new System.Collections.Generic.List<FleetShipDamageDecal>();
     }
 
     private static float[] RefitSquadronHealth(FleetShip oldShip, FleetShip upgraded,
@@ -226,12 +281,12 @@ public sealed class CustomCampaignRefit : MonoBehaviour, IPointerClickHandler
         var squadrons = RefMan.GetBehaviour<SquadronDataTable>(false, false, false);
         var drm = RefMan.GetBehaviour<DRMManager>(false, false, false);
         if (campaign.Tylium < cost || events == null || missiles == null || squadrons == null ||
-            drm == null || !FitsFleet(ship, target, ships) || (Downtime > 0 && QueueBlockReason(ship, campaign) != null)) return;
+            drm == null || !FitsFleet(ship, target, ships) || BlockReason(ship, target, campaign, ships) != null) return;
 
         // Native validation can resize or rewrite assignments. Prepare them before committing to the live ship.
         var upgraded = (FleetShip)CopyShip.Invoke(ship, null);
-        upgraded.ShipType = ship.ShipType == NDBFKAOICBG.ColonialBattlestarJupiter
-            ? NDBFKAOICBG.ColonialBattlestarJupiterMk2 : (NDBFKAOICBG)206;
+        upgraded.ShipType = (NDBFKAOICBG)TargetType((int)ship.ShipType);
+        CarryDamage(ship, upgraded, ships.Find(ship.ShipType), target);
         upgraded.ActiveMunitions = ship.ActiveMunitions == null ? null : (LJPOLGLDKBA[])ship.ActiveMunitions.Clone();
         upgraded.ActiveSquadrons = ship.ActiveSquadrons == null ? null : (MEAAHENKKPG[])ship.ActiveSquadrons.Clone();
         upgraded.SquadronGroupNumbers = ship.SquadronGroupNumbers == null ? null : (int[])ship.SquadronGroupNumbers.Clone();
@@ -281,6 +336,9 @@ public sealed class CustomCampaignRefit : MonoBehaviour, IPointerClickHandler
         }
 
         ship.ShipType = upgraded.ShipType;
+        ship.HullDamage = upgraded.HullDamage;
+        ship.ArmorDamageList = upgraded.ArmorDamageList;
+        ship.DamageDecalList = upgraded.DamageDecalList;
         ship.ActiveMunitions = upgraded.ActiveMunitions;
         ship.ActiveSquadrons = upgraded.ActiveSquadrons;
         ship.SquadronGroupNumbers = upgraded.SquadronGroupNumbers;

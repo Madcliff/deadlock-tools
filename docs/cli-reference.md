@@ -202,13 +202,20 @@ Use `dll mechanics` to show the current mechanics settings. These options are re
 
 | Option | Default | Effect |
 |---|---|---|
-| `--campaign-refit on\|off` | Off | Enables right-click refit on eligible Jupiter and Mercury Mk I ship names in the campaign fleet panel. |
+| `--campaign-refit on\|off` | Off | Enables right-click refit on the ship names in the campaign fleet panel, for ships that have a refit pair. |
+| `--refit-pair FROM TO` | Jupiter and Mercury to their Mk II | Lets ship FROM be refitted to ship TO. Ships are level-table names or type IDs. Replaces FROM's earlier target. Repeatable. |
+| `--remove-refit-pair FROM` | | Removes ship FROM's refit. Repeatable. |
+| `--clear-refit-pairs` / `--reset-refit-pairs` | | Starts from no pairs, or from the two Mk II pairs, before the options above apply. |
+| `--list-refit-ships` | | Lists the ships that can be used in a pair. |
 | `--campaign-refit-turns 0–99` | 2 | Campaign turns the refitting ship spends at the shipyard. Zero upgrades in place immediately. |
 | `--drone-self-targeting on\|off` | On | Allows eligible Deploy Plating, Hull Repair Drone, and Armour Repair Drone users to target their own ship. |
 | `--magazine-loadout-display on\|off` | On | Shows the selected ship's base Magazine Capacity multiplier in the munition picker. |
 | `--performance-log on\|off` | Off | Writes battle timings to `deadlock-performance-<time>.csv` beside the game's `output_log.txt`. See [Battle performance map](game/performance.md#timing-harness). |
 | `--replay-preloaded-rounds 1–10` | 2 (the game alone keeps 4) | Battle replay rounds kept in memory. Fewer use less memory in long, crowded battles; an unloaded round reloads from disk when rewatched. See [Battle performance map](game/performance.md#findings-from-a-20-ship-skirmish-2026-12-20). |
 | `--magazine-bundle PATH` | | Reads an edited ship bundle and writes its munition picker preview. Save ship writes this file automatically. |
+
+Example: `dll mechanics --campaign-refit on --refit-pair artemis minerva --refit-pair ranger janus`. The refit pair
+options read the ship names from the level data (`--levels`, `--dll`). See [Campaign refit](game/campaign-refit.md).
 
 Install the rebuilt custom-module DLL and its corresponding work-tree StreamingAssets changes together.
 

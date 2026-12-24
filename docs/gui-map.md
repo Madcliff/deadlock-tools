@@ -180,10 +180,10 @@ None. When you add a CLI option, add its control to the tab that owns its subjec
 
 | Control | Endpoint | CLI |
 |---|---|---|
-| DLL → Mechanics | `POST /api/dll/mechanics` and `POST /api/dll/mechanics/save` | `dll mechanics --campaign-refit on --campaign-refit-turns 2 --drone-self-targeting on --magazine-loadout-display on --performance-log on --replay-preloaded-rounds 2` |
+| DLL → Mechanics | `POST /api/dll/mechanics` and `POST /api/dll/mechanics/save` | `dll mechanics --campaign-refit on --campaign-refit-turns 2 --refit-pair FROM TO --remove-refit-pair FROM --drone-self-targeting on --magazine-loadout-display on --performance-log on --replay-preloaded-rounds 2` |
 | Installed Abilities → Custom magazine capacity | Save ship stages the loadout preview alongside the DLL | `dll mechanics --magazine-bundle SHIP_BUNDLE` |
 
-Enable Campaign Mk II refit on the DLL page, then right-click the **ship name** of an eligible Jupiter or Mercury in the campaign fleet panel. Set **Refit downtime in campaign turns** from 0 to 99. Timed refits appear in the construction queue and return through the shipyard. Save the campaign as usual.
+Enable **Campaign ship refit** on the DLL page and set the **Refit pairs** (**Add refit pair**, **Remove**, and a ship list on each side; the lists are `--list-refit-ships`, and Save mechanics stores the whole list). Then right-click the **ship name** of a ship with a pair in the campaign fleet panel. Set **Refit downtime in campaign turns** from 0 to 99. Timed refits appear in the construction queue and return through the shipyard. Save the campaign as usual.
 
 **Ship prefab stats** exposes base Marine strength, Allow boarding, Can repair, DRADIS range,
 maximum turn rate and munition cooldown when those fields are present on the selected ship.
