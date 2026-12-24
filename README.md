@@ -66,6 +66,7 @@ Run any tool with `-h` for its full help. After `pip install -e .`, `deadlock <t
 | `shipdb` | ship stats, veterancy, XP, munitions, research/blueprints, fleet limits, fleet icons, commanders, squadron hull | `work/BSG_Data/` |
 | `missions` | story missions: enemy ships, map location, rewards; copy a mission | `work/BSG_Data/` |
 | `campaigns` | campaigns of your own: missions and their order, starting fleets, resources, rules | `work/BSG_Data/` |
+| `backups` | undo saves: list the backups, put their files back | `work/BSG_Data/` |
 | `weapons` | edit a ship bundle: clone/resize turrets, slots, vanilla systems, custom modules, abilities, and configurable turnaround repair actions | `work/BSG_Data/StreamingAssets/` |
 | `dll` | patch `Assembly-CSharp.dll`: commander max rank, command-tree nodes, munition load, indexed repair-bay shortcuts; `check` / `revert` | `work/BSG_Data/Managed/` and `work/BSG_Data/` assets |
 | `ui fix-overflows` | size expanded ship slot lists and enable scrolling for the commander skills list, construction, research, and battle panels | `work/BSG_Data/` |

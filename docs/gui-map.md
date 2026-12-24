@@ -172,6 +172,15 @@ Search, edit and add strings in `resources.assets`: **Load file**, **Add string*
 Weapon and munition definitions in the level data: edit, clone, **Save weapon** / **Save munition** / **Save clone**. Munitions: **Combat** section (damage, blast, irradiation, speed, range, accuracy, turn rate; **Save combat stats** → `/api/munitions/combat/save` → `shipdb setmunitionstats`), **Copy as a new munition…** (name, displayed name, blueprint heading/description, researchable like the donor) → `/api/munitions/create` → `shipdb addmunition`.
 Endpoint: `/api/armaments`.
 
+## Backups
+
+The saves that can be undone, newest first. Endpoint: `/api/backups` → `backups list`.
+
+- **Undo this save**: `/api/backups/preview`, then `/api/backups/restore` → `backups show`, `backups restore`.
+- **Undo this and newer**: the same with `later` → `backups restore --later`.
+
+A question lists the files put back and removed, and the newer saves undone with it, before anything changes.
+
 ## Settings
 
 Level-data folder, ship-bundle folder, DLL file and work folder: **Save and load**. Endpoint: `/api/config`. Saved in

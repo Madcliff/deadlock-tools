@@ -407,27 +407,16 @@ class Project:
                                        (enum_result.stdout + enum_result.stderr)[-8000:])
                 outputs.append((enum_candidate, enum_work_dll))
 
-                backup_root = os.path.join(self.backups, "ship-clone-" + stamp)
-                backups, promoted = {}, []
-                try:
-                    for _, target in outputs:
-                        os.makedirs(os.path.dirname(target), exist_ok=True)
-                        if os.path.isfile(target):
-                            backup = self.backup_target(backup_root, target)
-                            os.makedirs(os.path.dirname(backup), exist_ok=True); shutil.copy2(target, backup); backups[target] = backup
-                    for source, target in outputs:
-                        temp = target + ".ship-clone-tmp"; shutil.copy2(source, temp); os.replace(temp, target); promoted.append(target)
-                except BaseException:
-                    for target in reversed(promoted):
-                        if target in backups: shutil.copy2(backups[target], target)
-                        elif os.path.exists(target): os.unlink(target)
-                    raise
+                staged_files = []
+                for source, target in outputs:
+                    with open(source, "rb") as stream: staged_files.append((stream.read(), target))
+                backup = self._promote(staged_files, "ship-clone")
             finally:
                 shutil.rmtree(staged, ignore_errors=True)
             self._view = None
             return {"ok": True, "id": next_id, "name": new_name, "bundle": bundle_target,
                     "files": [os.path.basename(target) for _, target in outputs],
-                    "backup": backup_root if backups else None, "message": result.stdout.strip()}
+                    "backup": backup, "message": result.stdout.strip()}
 
     def commander_settings(self):
         """Saved unlock ranks, tree rows, tree rules and Captain choice mode (commander_ability_levels.json)."""
@@ -1216,19 +1205,23 @@ class Project:
 
     def _promote(self, outputs, label, remove=()):
         """copy [(staged bytes, target path)] into the work tree atomically and delete the `remove` paths, backing up
-        what they replace; on any failure every target is restored. Returns the backup folder (or None)."""
+        what they replace; on any failure every target is restored. Returns the backup folder, or None when the save
+        replaced nothing. A backup.json in the folder lists the files, also for a save that only made new ones, so
+        that backups.py can undo it."""
         import datetime, shutil, tempfile
-        backup_root = None
+        from deadlock_tools import backups as undo
+        targets = [target for _data, target in outputs] + list(remove)
+        if not targets: return None
         backups, promoted = {}, []
+        os.makedirs(self.backups, exist_ok=True)
+        timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        backup_root = tempfile.mkdtemp(prefix=f"{label}-{timestamp}-", dir=self.backups)
         try:
-            for target in [target for _data, target in outputs] + list(remove):
+            for target in targets:
                 if os.path.isfile(target):
-                    if backup_root is None:
-                        os.makedirs(self.backups, exist_ok=True)
-                        timestamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-                        backup_root = tempfile.mkdtemp(prefix=f"{label}-{timestamp}-", dir=self.backups)
                     backup = self.backup_target(backup_root, target)
                     os.makedirs(os.path.dirname(backup), exist_ok=True); shutil.copy2(target, backup); backups[target] = backup
+            undo.write_manifest(self, backup_root, label, targets, backups)
             for data, target in outputs:
                 os.makedirs(os.path.dirname(target), exist_ok=True)
                 stream = tempfile.NamedTemporaryFile(dir=os.path.dirname(target), delete=False)
@@ -1249,6 +1242,7 @@ class Project:
             for target in reversed(promoted):
                 if target in backups: shutil.copy2(backups[target], target)
                 elif os.path.exists(target): os.unlink(target)
+            shutil.rmtree(backup_root, ignore_errors=True)            # nothing was saved, so there is nothing to undo
             raise
         return backup_root if backups else None
 
@@ -1962,7 +1956,12 @@ class Project:
                      for opt, key in wmod.JAM_OVERRIDE_OPTIONS.items() if opts.get(opt) is not None and opts.get(opt) is not False}
         if r.returncode == 0 and produced and penalties:
             try:
-                output += "\n" + wmod.set_ship_jamming(dst, self.work_paths["bundles"], [self.bundles] if self.bundles else [], penalties)
+                from deadlock_tools import jamming as jm
+                log = []
+                with self.lock:
+                    self._save_settings(os.path.join(self.work_paths["bundles"], jm.FILE), lambda path: log.append(wmod.set_ship_jamming(
+                        dst, os.path.dirname(path), [self.bundles] if self.bundles else [], penalties)), "jamming")
+                output += "\n" + log[0]
             except ValueError as error:
                 output += "\njamming penalties not saved: %s" % error
         if r.returncode == 0 and produced:
@@ -1973,9 +1972,9 @@ class Project:
 
     def backup_target(self, backup_root, target):
         """where a replaced file goes inside a backup folder: its path relative to the work folder (or its name)"""
-        target = os.path.abspath(target)
-        inside = os.path.commonpath([target, self.work]) == self.work
-        return os.path.join(backup_root, os.path.relpath(target, self.work) if inside else os.path.basename(target))
+        from deadlock_tools.backups import work_path
+        path = work_path(self, target)
+        return os.path.join(backup_root, os.path.basename(path) if os.path.isabs(path) else os.path.normpath(path))
 
     # ---- DLL patches (the work-tree copy is the continuing source) ----
     def managed_dir(self):
@@ -2543,6 +2542,15 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/missions/copy": return self.send(P.copy_mission(body))
             if self.path == "/api/campaigns": return self.send(P.campaigns(body))
             if self.path == "/api/campaigns/save": return self.send(P.save_campaign(body))
+            if self.path == "/api/backups":
+                from deadlock_tools import backups
+                return self.send(backups.overview(P))
+            if self.path == "/api/backups/preview":
+                from deadlock_tools import backups
+                return self.send(backups.preview(P, body["name"], bool(body.get("later"))))
+            if self.path == "/api/backups/restore":
+                from deadlock_tools import backups
+                return self.send(backups.restore(P, body["name"], bool(body.get("later")), body["expected"]))
             if self.path == "/api/campaigns/delete": return self.send(P.delete_campaign(body))
             if self.path == "/api/allocations/save": return self.send(P.save_allocations(body))
             if self.path == "/api/bays": return self.send(P.bays(body["path"]))
@@ -2761,7 +2769,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
 @media(max-width:770px){.localisation-editor{grid-template-columns:1fr}.localisation-results{max-height:28vh}}
 </style></head><body>
 <header><h1>Deadlock Ship Editor</h1>
-<nav><button data-t="ships" class="on">Ships</button><button data-t="dll">DLL</button><button data-t="commanders">Commanders</button><button data-t="squadrons">Squadrons</button><button data-t="balance">Game balance</button><button data-t="missions">Missions</button><button data-t="campaigns">Campaigns</button><button data-t="tools">Database</button><button data-t="localisation">Localisation</button><button data-t="armaments">Armaments</button><button data-t="mods">Mods</button><button data-t="settings">Settings</button></nav>
+<nav><button data-t="ships" class="on">Ships</button><button data-t="dll">DLL</button><button data-t="commanders">Commanders</button><button data-t="squadrons">Squadrons</button><button data-t="balance">Game balance</button><button data-t="missions">Missions</button><button data-t="campaigns">Campaigns</button><button data-t="tools">Database</button><button data-t="localisation">Localisation</button><button data-t="armaments">Armaments</button><button data-t="mods">Mods</button><button data-t="backups">Backups</button><button data-t="settings">Settings</button></nav>
 <span class="sp"></span><span id="pend" class="hint"></span>
 <label class="hint" title="Shows the original values. The next save starts from the originals and leaves out edits already in the work folder for the files it writes. The box is unticked after that save."><input type="checkbox" id="fresh"> start from the originals</label>
 <button class="sec" id="discard" disabled title="Throw away unsaved ship and bundle edits">Discard changes</button><button class="pri" id="apply" disabled title="Write the level record, bundle and weapon layout edits for this ship to the work tree">Save ship</button></header>
@@ -2776,6 +2784,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
 <section id="tab-armaments" hidden style="padding:16px 20px;max-width:1250px"></section>
 <section id="tab-localisation" hidden style="padding:16px 20px;max-width:1250px"></section>
 <section id="tab-mods" hidden style="padding:16px 20px;max-width:980px"></section>
+<section id="tab-backups" hidden style="padding:16px 20px;max-width:1100px"></section>
 <section id="tab-settings" hidden style="padding:16px 20px;max-width:980px"></section>
 <script>
 const $=s=>document.querySelector(s);
@@ -3144,7 +3153,7 @@ async function saveShip(){
  }finally{savingShip=false;updPend()}
 }
 $('#apply').onclick=saveShip;
-document.querySelectorAll('header nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('header nav button').forEach(x=>x.classList.toggle('on',x===b));for(const id of ['#pend','#apply','#discard'])$(id).hidden=b.dataset.t!=='ships';for(const t of ['ships','dll','commanders','squadrons','balance','missions','campaigns','tools','localisation','armaments','mods','settings'])$('#tab-'+t).hidden=t!==b.dataset.t;if(b.dataset.t==='dll')loadDll();if(b.dataset.t==='commanders')loadCommanders();if(b.dataset.t==='squadrons')loadSquadrons();if(b.dataset.t==='balance')loadFleets();if(b.dataset.t==='missions')loadMissions();if(b.dataset.t==='campaigns')loadCampaigns();if(b.dataset.t==='tools')loadTools();if(b.dataset.t==='localisation')loadLocalisation();if(b.dataset.t==='armaments')loadArmaments();if(b.dataset.t==='mods')loadMods();if(b.dataset.t==='settings')loadSettings()});
+document.querySelectorAll('header nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('header nav button').forEach(x=>x.classList.toggle('on',x===b));for(const id of ['#pend','#apply','#discard'])$(id).hidden=b.dataset.t!=='ships';for(const t of ['ships','dll','commanders','squadrons','balance','missions','campaigns','tools','localisation','armaments','mods','backups','settings'])$('#tab-'+t).hidden=t!==b.dataset.t;if(b.dataset.t==='dll')loadDll();if(b.dataset.t==='commanders')loadCommanders();if(b.dataset.t==='squadrons')loadSquadrons();if(b.dataset.t==='balance')loadFleets();if(b.dataset.t==='missions')loadMissions();if(b.dataset.t==='campaigns')loadCampaigns();if(b.dataset.t==='tools')loadTools();if(b.dataset.t==='localisation')loadLocalisation();if(b.dataset.t==='armaments')loadArmaments();if(b.dataset.t==='mods')loadMods();if(b.dataset.t==='backups')loadBackups();if(b.dataset.t==='settings')loadSettings()});
 let bundleForm;
 let activeBundle;
 const openedBundles=new Map();
@@ -4845,10 +4854,45 @@ async function quitEditor(){const m=$('#s_app_msg');
  if(!confirm('Quit the editor? Changes you have not saved are lost.'))return;
  try{await api('/api/quit',{});document.body.replaceChildren(el('p',{style:'padding:40px'},'The editor has stopped. You can close this tab.'))}
  catch(e){m.className='msg-bad';m.textContent=e.message}}
+// The files under the editor changed: drop everything read from them, and the changes waiting to be saved.
+async function forgetLoaded(){bundleForm=undefined;localisationEditor=undefined;delete $('#tab-armaments').dataset.ready;
+  shipRequest++;activeBundle=undefined;openedBundles.clear();pendingBundleUpdates.clear();state.pending={};state.cur=null;state.data=null;$('#view').replaceChildren(el('p',{class:'hint'},'Pick a ship on the left.'));
+  for(const t of ['dll','tools'])delete $('#tab-'+t).dataset.ok;await loadShips();updPend()}
+async function loadBackups(message){
+ const box=$('#tab-backups'),noted=typeof message==='string';
+ if(!state.info.ready){box.replaceChildren(el('div',{class:'card'},el('p',{},'Set the paths in the Settings tab first.')));return}
+ let data;try{data=await api('/api/backups',{})}catch(e){box.replaceChildren(el('p',{class:'msg-bad'},e.message));return}
+ const status=el('p',{id:'b_msg',class:noted?'msg-ok':'hint',role:'status'},noted?message:''),when=t=>new Date(t*1000).toLocaleString();
+ const names=paths=>{const short=paths.map(p=>p.split(/[\\/]/).pop());return short.slice(0,6).join(', ')+(short.length>6?' and '+(short.length-6)+' more':'')};
+ async function undo(b,later){
+  if(savingShip){status.className='msg-bad';status.textContent='Wait for the ship save to finish before restoring.';return}
+  const buttons=[...box.querySelectorAll('button')];buttons.forEach(x=>x.disabled=true);status.className='hint';status.textContent='Checking…';
+  const lines=a=>a.slice(0,12).join('\n')+(a.length>12?'\nand '+(a.length-12)+' more':'');
+  try{
+   const p=await api('/api/backups/preview',{name:b.name,later}),parts=['Undo '+p.title+' from '+when(p.time)+(later?' and every newer save':'')+'?'];
+   if(p.putBack.length)parts.push('Files put back:\n'+lines(p.putBack));
+   if(p.remove.length)parts.push('Files removed (the save'+(later?'s':'')+' made them):\n'+lines(p.remove));
+   if(p.undone.length)parts.push((later?'Newer saves undone:\n':'These newer saves changed the same files, and lose those changes:\n')+lines(p.undone.map(x=>x.title+', '+when(x.time))));
+   if(Object.keys(state.pending).length||shipBundleChanges(activeBundle).count)parts.push('Unsaved ship changes in the editor are dropped.');
+   parts.push('The files as they are now are backed up first.');
+   if(!confirm(parts.join('\n\n'))){status.textContent='';buttons.forEach(x=>x.disabled=false);return}
+   status.textContent='Restoring…';
+   const r=await api('/api/backups/restore',{name:b.name,later,expected:p});
+   await forgetLoaded();
+   await loadBackups('Restored '+r.title+' from '+when(r.time)+': '+r.putBack.length+' file(s) put back, '+r.remove.length+' removed.'+(r.putBack.length+r.remove.length?' To take this back, undo the newest entry.':''));
+  }catch(e){status.className='msg-bad';status.textContent=e.message;buttons.forEach(x=>x.disabled=false)}}
+ const row=(b,i)=>el('tr',{},el('td',{style:'white-space:nowrap'},when(b.time)),el('td',{},b.title),
+  el('td',{class:'hint',title:[...b.replaced,...b.created.map(p=>p+' (new)')].join('\n')},names([...b.replaced,...b.created])),
+  el('td',{},el('div',{class:'row'},el('button',{class:'sec',title:'deadlock backups restore '+b.name,onclick:()=>undo(b,false)},'Undo this save'),
+   i?el('button',{class:'sec',title:'deadlock backups restore --later '+b.name,onclick:()=>undo(b,true)},'Undo this and newer'):'')));
+ const body=el('tbody',{}),more=el('button',{class:'sec',onclick:()=>show(data.backups.length)},'Show all '+data.backups.length);
+ const show=n=>{body.replaceChildren(...data.backups.slice(0,n).map(row));more.hidden=n>=data.backups.length};show(50);
+ box.replaceChildren(el('div',{class:'card'},el('h2',{},'Backups'),
+  el('p',{class:'hint'},'Every save keeps a copy of the files it replaces. Undo a save to put its files in the work folder back as they were before it. One Save ship can make up to three entries: the bundle, the ship stats, and the DLL and UI update. To take back all of it, use Undo this and newer on the oldest of them. The game itself is not changed, unless a save went over a bundle opened from its folder.'),
+  status,data.backups.length?el('table',{class:'agreement-table'},el('thead',{},el('tr',{},...['Saved','What','Files',''].map(t=>el('th',{},t)))),body):el('p',{},'No saves to undo yet.'),more,
+  el('p',{class:'hint'},'Folder: '+data.folder+(data.other?'. It also has '+data.other+' folder(s) that this editor did not make, or that do not say where their files belong. They are not listed.':''))))}
 async function saveSettings(){const m=$('#s_msg');$('#s_save').disabled=true;m.className='hint';m.textContent='loading the level data (about 15 seconds)...';
- try{state.info=await api('/api/config',{levels:$('#s_levels').value,dll:$('#s_dll').value,bundles:$('#s_bundles').value,work:$('#s_work').value,backups:$('#s_backups').value});bundleForm=undefined;localisationEditor=undefined;delete $('#tab-armaments').dataset.ready;
-  shipRequest++;activeBundle=undefined;openedBundles.clear();state.pending={};state.cur=null;state.data=null;$('#view').replaceChildren(el('p',{class:'hint'},'Pick a ship on the left.'));
-  for(const t of ['dll','tools'])delete $('#tab-'+t).dataset.ok;await loadShips();updPend();m.className='msg-ok';m.textContent='loaded '+state.info.tables+' level file(s) with the ship table.';showTab('ships')}
+ try{state.info=await api('/api/config',{levels:$('#s_levels').value,dll:$('#s_dll').value,bundles:$('#s_bundles').value,work:$('#s_work').value,backups:$('#s_backups').value});await forgetLoaded();m.className='msg-ok';m.textContent='loaded '+state.info.tables+' level file(s) with the ship table.';showTab('ships')}
  catch(e){m.className='msg-bad';m.textContent=e.message}$('#s_save').disabled=false}
 async function loadSquadrons(message){
  const box=$('#tab-squadrons');

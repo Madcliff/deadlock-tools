@@ -354,6 +354,18 @@ python -m deadlock_tools campaigns create "Shadow of Scorpia" --missions 1,4:1,q
 python -m deadlock_tools campaigns fleet "Shadow of Scorpia" "Second Fleet" --location Picon --ships jupiter-battlestar,adamant --officer "Ada Vance:Fire:3000"
 ```
 
+## Backups
+
+`python -m deadlock_tools backups` undoes saves, like the editor's **Backups** tab. See [Backups](workflows.md#backups).
+
+| Command | Effect |
+|---|---|
+| `list [--all] [--json]` | The saves that can be undone, newest first (the newest 20 without `--all`). |
+| `show BACKUP [--later]` | What a restore would do. Changes nothing. |
+| `restore BACKUP [--later]` | Put the files back as they were before that save. `--later` undoes every newer save too. |
+
+`BACKUP` is a name from `list`, or a part of one that fits only one backup.
+
 ## Mod packages
 
 ```sh
