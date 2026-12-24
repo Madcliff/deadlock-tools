@@ -24,6 +24,8 @@ Campaigns switch rules on and off through flags on their settings, such as `Uses
 
 A campaign is a list of action sets (`CampaignActionSet`). Each action extends `CampaignActionBase`: add a story mission, wait for an event, play a movie, load a war room, change a flag, change the AI, finish the campaign and so on. `CampaignManager` runs them one at a time and moves on when an action says it is complete. The save stores the set ID and the action index, **so inserting or reordering actions can break existing saves**.
 
+How the scripts are stored, and how to add a campaign: [custom-campaigns.md](custom-campaigns.md).
+
 ## A turn
 
 `WarRoomManager` has the phases `Initialising`, `Planning`, `CommandExecution`, `GeneratingBattles` and `ResolveBattles` (enum `OEIEMJHJKGM`).

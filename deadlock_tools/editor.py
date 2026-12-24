@@ -1038,6 +1038,62 @@ class Project:
             backup = self._save_levels(changed, "balance")
         return {"ok": True, "log": log or ["no change"], "backup": backup}
 
+    def _mission_files(self, fresh=False):
+        """the game data files as missions.py reads them: the work tree's copy first, then the configured level folder,
+        then the game's BSG_Data (globalgamemanagers*, resources.assets)"""
+        from deadlock_tools import missions as mis, squadron_types as sqt
+        levels = self.levels if os.path.isdir(self.levels) else os.path.dirname(self.levels)
+        folders = [] if fresh else [self.work_paths["levels"]]
+        folders.append(levels)
+        managed = self.managed_dir()
+        try:
+            managed, game_data = sqt.game_paths(self.levels, self.dll, managed)
+            folders.append(game_data)
+        except ValueError:
+            game_data = None
+        folders += [os.path.dirname(os.path.dirname(self.dll))] + ([os.path.dirname(self.bundles)] if self.bundles else [])
+        return mis.Folders(folders), managed, game_data
+
+    def missions(self, body):
+        """Missions page: every story mission, or one mission with its enemy ships"""
+        from deadlock_tools import missions as mis
+        files, _managed, _game = self._mission_files(bool(body.get("fresh")))
+        if body.get("number"):
+            return mis.read(self.S, files, int(body["number"]))
+        names = {s["id"]: s["name"] for s in self.view(bool(body.get("fresh"))).ships}
+        found = mis.donors(self.S, files)
+        return {**mis.overview(self.S, files), "ships": [{"type": t, "name": names.get(t, "Ship type %d" % t), "from": [list(w) for w in where]}
+                                                         for t, where in sorted(found.items(), key=lambda row: names.get(row[0], "~"))]}
+
+    def save_mission(self, body):
+        """change a mission's enemy ships, location and rewards"""
+        from deadlock_tools import missions as mis
+        with self.lock:
+            files, managed, game_data = self._mission_files(bool(body.get("fresh")))
+            edits, tools = body.get("edits") or {}, None
+            if any("copy" in row for row in edits.get("enemies") or []):
+                if not (managed and game_data):
+                    raise ValueError("adding a ship needs the game's Managed folder and globalgamemanagers.assets (the BSG_Data folder)")
+                from deadlock_tools.bundled_assets import load_asset_tools
+                try:
+                    tools = (*load_asset_tools(), managed, game_data)
+                except ImportError as exc:
+                    raise ValueError("adding a ship needs the optional UnityPy package: python -m pip install 'deadlock-tools[ui-assets]'") from exc
+            changed, log = mis.apply(self.S, files, int(body["number"]), edits, tools)
+            backup = self._save_levels(changed, "mission")
+        self._view = None
+        return {"ok": True, "log": log or ["no change"], "files": sorted(changed), "backup": backup}
+
+    def copy_mission(self, body):
+        """add a copy of a mission as a scene of its own"""
+        from deadlock_tools import missions as mis
+        with self.lock:
+            files, _managed, _game = self._mission_files(bool(body.get("fresh")))
+            changed, number, log = mis.copy_mission(self.S, files, int(body["number"]), body["scene"], body.get("title") or "")
+            backup = self._save_levels(changed, "mission-copy")
+        self._view = None
+        return {"ok": True, "number": number, "log": log, "files": sorted(changed), "backup": backup}
+
     def squadron_bays(self, body):
         """add an existing squadron type to the launch bays of its carriers that take another type"""
         from deadlock_tools import squadron_types as sqt
@@ -2488,6 +2544,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/fleets/save": return self.send(P.save_enemy_fleets(body))
             if self.path == "/api/balance": return self.send(P.balance(body))
             if self.path == "/api/balance/save": return self.send(P.save_balance(body))
+            if self.path == "/api/missions": return self.send(P.missions(body))
+            if self.path == "/api/missions/save": return self.send(P.save_mission(body))
+            if self.path == "/api/missions/copy": return self.send(P.copy_mission(body))
             if self.path == "/api/allocations/save": return self.send(P.save_allocations(body))
             if self.path == "/api/bays": return self.send(P.bays(body["path"]))
             if self.path == "/api/bays/realign":
@@ -2705,7 +2764,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
 @media(max-width:770px){.localisation-editor{grid-template-columns:1fr}.localisation-results{max-height:28vh}}
 </style></head><body>
 <header><h1>Deadlock Ship Editor</h1>
-<nav><button data-t="ships" class="on">Ships</button><button data-t="dll">DLL</button><button data-t="commanders">Commanders</button><button data-t="squadrons">Squadrons</button><button data-t="balance">Game balance</button><button data-t="tools">Database</button><button data-t="localisation">Localisation</button><button data-t="armaments">Armaments</button><button data-t="mods">Mods</button><button data-t="settings">Settings</button></nav>
+<nav><button data-t="ships" class="on">Ships</button><button data-t="dll">DLL</button><button data-t="commanders">Commanders</button><button data-t="squadrons">Squadrons</button><button data-t="balance">Game balance</button><button data-t="missions">Missions</button><button data-t="tools">Database</button><button data-t="localisation">Localisation</button><button data-t="armaments">Armaments</button><button data-t="mods">Mods</button><button data-t="settings">Settings</button></nav>
 <span class="sp"></span><span id="pend" class="hint"></span>
 <label class="hint" title="Shows the original values. The next save starts from the originals and leaves out edits already in the work folder for the files it writes. The box is unticked after that save."><input type="checkbox" id="fresh"> start from the originals</label>
 <button class="sec" id="discard" disabled title="Throw away unsaved ship and bundle edits">Discard changes</button><button class="pri" id="apply" disabled title="Write the level record, bundle and weapon layout edits for this ship to the work tree">Save ship</button></header>
@@ -2714,6 +2773,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:
 <section id="tab-commanders" hidden style="padding:16px 20px;max-width:1250px"></section>
 <section id="tab-squadrons" hidden style="padding:16px 20px;max-width:1250px"></section>
 <section id="tab-balance" hidden style="padding:16px 20px;max-width:1250px"></section>
+<section id="tab-missions" hidden style="padding:16px 20px;max-width:1400px"></section>
 <section id="tab-tools" hidden style="padding:16px 20px;max-width:1100px"></section>
 <section id="tab-armaments" hidden style="padding:16px 20px;max-width:1250px"></section>
 <section id="tab-localisation" hidden style="padding:16px 20px;max-width:1250px"></section>
@@ -3086,7 +3146,7 @@ async function saveShip(){
  }finally{savingShip=false;updPend()}
 }
 $('#apply').onclick=saveShip;
-document.querySelectorAll('header nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('header nav button').forEach(x=>x.classList.toggle('on',x===b));for(const id of ['#pend','#apply','#discard'])$(id).hidden=b.dataset.t!=='ships';for(const t of ['ships','dll','commanders','squadrons','balance','tools','localisation','armaments','mods','settings'])$('#tab-'+t).hidden=t!==b.dataset.t;if(b.dataset.t==='dll')loadDll();if(b.dataset.t==='commanders')loadCommanders();if(b.dataset.t==='squadrons')loadSquadrons();if(b.dataset.t==='balance')loadFleets();if(b.dataset.t==='tools')loadTools();if(b.dataset.t==='localisation')loadLocalisation();if(b.dataset.t==='armaments')loadArmaments();if(b.dataset.t==='mods')loadMods();if(b.dataset.t==='settings')loadSettings()});
+document.querySelectorAll('header nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('header nav button').forEach(x=>x.classList.toggle('on',x===b));for(const id of ['#pend','#apply','#discard'])$(id).hidden=b.dataset.t!=='ships';for(const t of ['ships','dll','commanders','squadrons','balance','missions','tools','localisation','armaments','mods','settings'])$('#tab-'+t).hidden=t!==b.dataset.t;if(b.dataset.t==='dll')loadDll();if(b.dataset.t==='commanders')loadCommanders();if(b.dataset.t==='squadrons')loadSquadrons();if(b.dataset.t==='balance')loadFleets();if(b.dataset.t==='missions')loadMissions();if(b.dataset.t==='tools')loadTools();if(b.dataset.t==='localisation')loadLocalisation();if(b.dataset.t==='armaments')loadArmaments();if(b.dataset.t==='mods')loadMods();if(b.dataset.t==='settings')loadSettings()});
 let bundleForm;
 let activeBundle;
 const openedBundles=new Map();
@@ -5185,6 +5245,87 @@ async function loadFleets(message,open){
   el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor),
   el('div',{class:'card'},el('h3',{},'Campaign fleet sets'),el('p',{class:'hint'},'When the campaign needs an enemy fleet, it takes the sets the story has reached whose fleet points are within your largest fleet, keeps the ones with the highest points (then the latest mission), and picks one of their fleets at random. Sets can be added but not removed, because saved campaigns refer to them by position.'),setsBox),
   el('div',{class:'card'},el('h3',{},'Fleets by difficulty'),el('p',{class:'hint'},'Campaign only. The multiplier is applied to your largest fleet’s points before a set is chosen.'),diffBox));
+}
+async function loadMissions(message,open){
+ const box=$('#tab-missions');box.replaceChildren(el('p',{class:'hint'},'Loading missions…'));
+ const fresh=()=>$('#fresh').checked;
+ let data;try{data=await api('/api/missions',{fresh:fresh()})}catch(e){box.replaceChildren(el('p',{class:'msg-bad'},e.message));return}
+ const status=el('span',{class:message?'msg-ok':'hint'},message||''),list=el('div',{class:'loc-results',style:'max-height:72vh;overflow:auto;flex:0 0 330px'}),editor=el('div',{style:'flex:1;min-width:480px'});
+ const search=el('input',{placeholder:'Search missions','aria-label':'Search missions'}),place=Object.fromEntries(data.locations.map(l=>[l.id,l.name])),shipName=Object.fromEntries(data.ships.map(s=>[s.type,s.name]));
+ const campaigns=[...new Set(data.missions.flatMap(m=>m.campaigns))],camp=el('select',{'aria-label':'Campaign'},el('option',{value:''},'All campaigns'),...campaigns.map(c=>el('option',{},c)),el('option',{value:'-'},'Not in a campaign'));
+ let chosen=open||null,dirty=false;
+ const leave=()=>!dirty||confirm('Throw away the unsaved changes to this mission?');
+ function drawList(){
+  const text=search.value.trim().toLowerCase(),rows=data.missions.filter(m=>(!camp.value||(camp.value==='-'?!m.campaigns.length:m.campaigns.includes(camp.value)))&&(!text||(m.title+' '+m.scene+' '+(place[m.location]||'')).toLowerCase().includes(text)));
+  list.replaceChildren(el('p',{class:'hint'},rows.length+' of '+data.missions.length+' missions'),...rows.map(m=>el('button',{class:'sec',style:'display:block;width:100%;text-align:left;margin:0 0 4px;white-space:normal'+(m.number===chosen?';border-color:var(--accent)':''),onclick:()=>{if(leave())show(m.number)}},
+   el('strong',{},m.number+'. '+m.title),el('br'),el('span',{class:'hint'},(place[m.location]||'Place set by the campaign')+' · '+(m.campaigns.join(', ')||'not in a campaign')))));
+ }
+ async function show(number){
+  chosen=number;dirty=false;drawList();editor.replaceChildren(el('p',{class:'hint'},'Loading mission…'));
+  let m;try{m=await api('/api/missions',{number,fresh:fresh()})}catch(e){editor.replaceChildren(el('p',{class:'msg-bad'},e.message));return}
+  if(chosen!==number)return;
+  const info=data.missions.find(x=>x.number===number),rows=m.enemies.map(e=>({...e,position:e.position&&[...e.position]}));
+  const msg=el('span',{class:'hint'}),save=el('button',{class:'pri',disabled:true},'Save mission'),discard=el('button',{class:'sec',disabled:true,onclick:()=>show(number)},'Discard changes');
+  const touch=()=>{dirty=true;save.disabled=discard.disabled=false;msg.className='hint';msg.textContent='Unsaved changes'};
+  const where=el('select',{'aria-label':'Map location',disabled:m.location===999},...(m.location===999?[el('option',{value:999},'Set by the campaign')]:[]),
+   ...[['On the map',l=>!l.hidden],['Hidden until a campaign script shows it',l=>l.hidden]].map(([label,test])=>el('optgroup',{label},...data.locations.filter(test).map(l=>el('option',{value:l.id,selected:l.id===m.location},l.name)))));
+  const amount=(value,label)=>el('input',{type:'number',min:0,max:1000000,step:1,value,style:'width:7em','aria-label':label});
+  const tylium=amount(m.tylium,'Tylium reward'),rp=amount(m.rp,'RP reward');for(const i of [where,tylium,rp])i.onchange=touch;
+  const svgEl=(t,a,...kids)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',t);for(const k in a)e.setAttribute(k,a[k]);e.append(...kids);return e};
+  const map=svgEl('svg',{role:'img','aria-label':'Enemy positions from above',style:'width:100%;max-width:430px;aspect-ratio:1;border:1px solid var(--line,#345);touch-action:none'}),table=el('tbody',{});
+  function drawMap(){
+   const placed=rows.filter(r=>r.position),reach=Math.max(m.grid,...placed.flatMap(r=>[Math.abs(r.position[0]),Math.abs(r.position[2])]))*1.1,unit=reach/22;
+   map.setAttribute('viewBox',[-reach,-reach,2*reach,2*reach].join(' '));
+   const line=(x1,y1,x2,y2)=>svgEl('line',{x1,y1,x2,y2,stroke:'currentColor','stroke-opacity':.18,'stroke-width':unit/12});
+   const lines=[];for(let v=-Math.floor(reach/1000)*1000;v<=reach;v+=1000)lines.push(line(v,-reach,v,reach),line(-reach,v,reach,v));
+   map.replaceChildren(...lines,...rows.map((r,i)=>{if(!r.position)return '';
+    const g=svgEl('g',{style:'cursor:move',transform:`translate(${r.position[0]} ${-r.position[2]})`},svgEl('title',{},document.createTextNode((i+1)+'. '+(shipName[r.type]||r.name))),svgEl('circle',{r:unit*.75,fill:r.object?'#c0453a':'#d99a2b'}),svgEl('text',{'text-anchor':'middle',y:unit*.32,'font-size':unit*.9,fill:'#fff'},document.createTextNode(i+1)));
+    g.onpointerdown=ev=>{ev.preventDefault();g.setPointerCapture(ev.pointerId);const at=e=>new DOMPoint(e.clientX,e.clientY).matrixTransform(map.getScreenCTM().inverse());let moved=false;
+     g.onpointermove=e=>{const p=at(e),snap=v=>Math.round(Math.max(-reach,Math.min(reach,v))/10)*10;r.position[0]=snap(p.x);r.position[2]=-snap(p.y);moved=true;g.setAttribute('transform',`translate(${r.position[0]} ${-r.position[2]})`)};
+     g.onpointerup=g.onpointercancel=()=>{g.onpointermove=g.onpointerup=g.onpointercancel=null;if(moved){touch();draw()}}};
+    return g}).filter(Boolean));
+  }
+  const pick=(names,value,label,set)=>{const s=el('select',{'aria-label':label},...Object.entries(names).map(([id,text])=>el('option',{value:id,selected:Number(id)===value},text)));s.onchange=()=>{set(Number(s.value));touch()};return s};
+  function draw(){
+   table.replaceChildren(...rows.map((r,i)=>{const n='enemy '+(i+1);
+    const round=el('input',{type:'number',min:-1,max:200,step:1,value:r.round,style:'width:5em','aria-label':'Arrival round of '+n,disabled:r.waits});round.onchange=()=>{if(round.value!==''&&round.checkValidity()){r.round=Number(round.value);touch()}};
+    return el('tr',{},el('td',{},String(i+1)),el('td',{title:r.name},shipName[r.type]||r.name,r.scripted?el('span',{class:'hint',title:'The mission’s objectives or script use this ship, so it has to stay.'},' (needed by the mission)'):''),
+     el('td',{},round,r.waits?el('span',{class:'hint'},' scripted'):''),el('td',{},pick(data.veterancy,r.veterancy,'Veterancy of '+n,v=>r.veterancy=v)),el('td',{},pick(data.difficulties,r.difficulty,'Lowest difficulty of '+n,v=>r.difficulty=v)),
+     el('td',{style:'white-space:nowrap'},...(r.position?[0,2,1].map(k=>{const inp=el('input',{type:'number',step:'any',min:-20000,max:20000,value:Number(r.position[k].toFixed(1)),style:'width:6em','aria-label':['X','height','Z'][k]+' of '+n});inp.onchange=()=>{if(inp.value!==''&&inp.checkValidity()){r.position[k]=Number(inp.value);touch();drawMap()}};return inp}):[''])),
+     el('td',{},el('button',{class:'sec',disabled:r.scripted||rows.length<2,title:r.scripted?'The mission’s objectives or script use this ship.':'',onclick:()=>{rows.splice(i,1);touch();draw()}},'Remove')))}));
+   add.disabled=rows.length>=data.maxEnemies;drawMap();
+  }
+  const what=el('select',{'aria-label':'Ship type to add'},...data.ships.map((s,i)=>el('option',{value:i},s.name)));
+  const add=el('button',{class:'sec',onclick:()=>{const s=data.ships[Number(what.value)],last=[...rows].reverse().find(r=>r.position)?.position||[0,0,-3000];
+   rows.push({copy:s.from.find(f=>f[0]===m.scene)||s.from[0],type:s.type,name:s.name,round:-1,veterancy:0,difficulty:0,position:[Math.round(last[0]+400),last[1],last[2]]});touch();draw()}},'Add enemy ship');
+  save.onclick=async()=>{
+   const bad=[...editor.querySelectorAll('input[type=number]')].find(i=>!i.disabled&&(i.value===''||!i.checkValidity()));
+   if(bad){bad.reportValidity();msg.className='msg-bad';msg.textContent=bad.getAttribute('aria-label')+' needs a number from '+bad.min+' to '+bad.max+'.';return}
+   const same=rows.length===m.enemies.length&&rows.every((r,i)=>JSON.stringify(r)===JSON.stringify(m.enemies[i])),edits={tylium:Number(tylium.value),rp:Number(rp.value),revision:m.revision};
+   if(m.location!==999)edits.location=Number(where.value);
+   if(!same)edits.enemies=rows.map(r=>({...(r.object?{object:r.object}:{copy:r.copy}),round:r.round,veterancy:r.veterancy,difficulty:r.difficulty,...(r.position?{position:r.position}:{})}));
+   save.disabled=true;msg.className='hint';msg.textContent='Saving…';
+   try{const r=await api('/api/missions/save',{number,edits,fresh:fresh()});originalsUsed();await loadMissions('Saved. '+r.log.join(' | ')+(r.backup?' (backup: '+r.backup+')':''),number)}
+   catch(e){msg.className='msg-bad';msg.textContent=e.message;save.disabled=false}};
+  const scene=el('input',{placeholder:'my_mission_1',pattern:'[a-z][a-z0-9_]{2,39}','aria-label':'Scene name of the copy'}),title=el('input',{placeholder:'Title shown in the game','aria-label':'Title of the copy'});
+  const copy=el('button',{class:'sec',onclick:async()=>{if(!scene.value||!scene.checkValidity()){msg.className='msg-bad';msg.textContent='The scene name needs 3 to 40 lower-case letters, digits and underscores, and starts with a letter.';return}
+   if(!leave())return;copy.disabled=true;msg.className='hint';msg.textContent='Copying…';
+   try{const r=await api('/api/missions/copy',{number,scene:scene.value,title:title.value,fresh:fresh()});originalsUsed();await loadMissions(r.log.join(' | '),r.number)}
+   catch(e){msg.className='msg-bad';msg.textContent=e.message;copy.disabled=false}}},'Copy mission');
+  const head=['','Ship','Arrives in round','Veterancy','From difficulty','X, Z, height',''];
+  editor.replaceChildren(el('div',{class:'card'},el('h2',{},m.number+'. '+info.title),el('p',{class:'hint'},m.scene+' ('+m.file+'), '+(info.campaigns.length?'used in '+info.campaigns.join(', ')+'.':'not in a campaign yet. The game only offers it once a campaign script uses it.')),
+    info.campaigns.length>1?el('p',{class:'hint'},'These campaigns share this mission, so a change shows up in all of them.'):'',
+    m.extras.length?el('p',{class:'hint'},'This mission has its own scripts ('+m.extras.join(', ')+'). They keep working on the original ships.'):'',
+    el('div',{class:'row'},el('label',{},'Map location ',where),el('label',{},'Tylium reward ',tylium),el('label',{},'RP reward ',rp))),
+   el('div',{class:'card'},el('h3',{},'Enemy ships'),el('p',{class:'hint'},'Round -1 means the ship is there when the battle starts. Drag a ship on the map to move it; the map shows the battle from above, with a line every 1000 units. A new ship brings the loadout it has in the mission it is copied from.'),
+    el('div',{style:'overflow-x:auto'},el('table',{class:'alloc'},el('thead',{},el('tr',{},...head.map(h=>el('th',{style:'text-align:left;font-weight:normal'},h)))),table)),el('div',{class:'row'},what,add),map),
+   el('div',{class:'row'},save,discard,msg),
+   el('details',{class:'card'},el('summary',{},'Copy this mission'),el('p',{class:'hint'},'Makes a separate mission with its own number from the saved version. Use it in a campaign of your own: in one of the game’s campaigns, its high number would unlock every ship and strengthen the enemy fleets.'),el('div',{class:'row'},el('label',{},'Scene name ',scene),el('label',{},'Title ',title),copy)));
+  draw();
+ }
+ search.oninput=camp.onchange=drawList;drawList();
+ box.replaceChildren(el('p',{class:'hint'},'The story missions of every campaign: who you fight, where the mission is on the map, and what it pays. A battle already saved keeps its ships.'),el('div',{class:'row'},camp,search,status),el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor));
+ if(chosen)await show(chosen);else editor.replaceChildren(el('div',{class:'card'},el('p',{class:'hint'},'Choose a mission on the left.')));
 }
 async function runCommanderTool(id,values){
  const r=await api('/api/tools/run',{id,values,fresh:$('#fresh').checked});
