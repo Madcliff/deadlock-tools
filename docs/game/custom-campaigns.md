@@ -140,6 +140,8 @@ The stock "build ships" tutorial appeared with `story_mission_3` and blocked End
 | Galactica war room, 64-bit copy | **Not tested** |
 | Ship types the scene doesn't already have | Works, all 19 enemy types |
 | Mission 4 copied and edited with `deadlock missions` (title, location, enemies removed, moved, delayed and added) | Works, fought to round 9: both late ships arrived in their set round, no exceptions. Not played to the end |
+| Campaign made with `deadlock campaigns`: menu entry, two own fleets, officer, resources, rules, hidden place shown, one-round wait, rewards, outro, back to the menu | Works, two short missions won, no exceptions. The save was edited between them to skip a Cylon raid, and the campaign cut from three missions to two |
+| Officer recruiting, Cylon fleets building and moving, or a long campaign, in a campaign made here | **Not tested** |
 | Changed objectives, dialogue or map in a copy | **Not tested** |
 | Missions with a FlowCanvas graph instead of an objective list | **Not tested** |
 | A mission built from nothing | **Not tested** |
