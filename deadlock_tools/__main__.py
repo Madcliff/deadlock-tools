@@ -7,6 +7,7 @@ tools:
   shipdb    read and edit the ship / munition / research / commander tables in the level files
   commanders  view and edit the commander skill tree: branches, unlock ranks, prerequisites, tiers
   missions  view and edit story missions: enemy ships, map location, rewards; copy a mission
+  campaigns  make campaigns of your own: missions in order, starting fleets, starting resources
   dll       patch Assembly-CSharp.dll (max rank, command nodes, munition load, repair shortcuts)
   ui        adjust game UI assets for ships with expanded slot lists
   mod       export, preview, and stage mod packages
@@ -24,6 +25,7 @@ TOOLS = {
     "shipdb": ("deadlock_tools.shipdb", "main"),
     "commanders": ("deadlock_tools.commander_cli", "main"),
     "missions": ("deadlock_tools.mission_cli", "main"),
+    "campaigns": ("deadlock_tools.campaign_cli", "main"),
     "dll": ("deadlock_tools.dll", "main"),
     "ui": ("deadlock_tools.ui", "main"),
     "mod": ("deadlock_tools.modpack", "main"),
