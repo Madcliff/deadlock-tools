@@ -1,5 +1,12 @@
 # 0.8.0
 
+## Downloads
+
+- **Windows**: `DeadlockTools-Windows-x64.zip`. Extract it and double-click `DeadlockTools.exe`.
+- **Linux**: `DeadlockTools-Linux-x64.tar.gz`, new in this release. Extract it and run `DeadlockTools/DeadlockTools`. It has its own Python, so nothing needs installing to start the editor.
+- `deadlock.pyz` is the combined editor for systems with Python. It is now built on Linux. Its bundled UI libraries used to be the Windows ones, so UI layout edits failed on Linux; they now need Python 3.12 on 64-bit Linux.
+- Rebuilding the custom-module DLL still needs bash and Mono, which neither download includes.
+
 ## Game balance
 
 - New **Game balance** tab with three pages, each with matching `shipdb` commands:
