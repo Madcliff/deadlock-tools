@@ -18,6 +18,19 @@ on:
       - dll_modules/**
       - tests/test_bundle_compression.py
       - LICENSE
+  pull_request:
+    paths:
+      - .github/workflows/windows.yml
+      - deadlock_tools/**
+      - pyproject.toml
+      - scripts/windows_entry.py
+      - scripts/smoke_windows.py
+      - scripts/build_pyz.py
+      - scripts/build_linux.py
+      - scripts/smoke_linux.py
+      - dll_modules/**
+      - tests/test_bundle_compression.py
+      - LICENSE
 
 permissions:
   contents: read
