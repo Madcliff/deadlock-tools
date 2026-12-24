@@ -28,6 +28,11 @@
   `--reset-mounts-selector`, `--reset-mounts-parts`, `--reset-mounts-keep-extra`): puts turrets back to how the donor,
   for example the vanilla ship, has them and removes the clones it lacks. Limit it to positions to keep weapon types.
 
+## Backups
+
+- Every save in the editor now keeps a backup of the files it replaces, in the backups folder set under Settings. Saves on the Armaments and Localisation tabs, and of the Mechanics and Fleet limits settings on the DLL tab, had none. The save message shows the backup folder.
+- Two commander or squadron-bay saves within the same second no longer share a backup folder, which lost the first backup.
+
 ## Fixes
 
 - Saving a ship with changes to both module subsystems and crew bonuses from subsystem health in one go
