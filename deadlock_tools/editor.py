@@ -660,28 +660,11 @@ class Project:
                 json.dump(settings, stream, indent=2)
                 stream.write("\n")
             outputs.append((ranks_stage, self.commander_levels_path))
-            import shutil
-            import datetime
-            backup_root = os.path.join(self.backups, "commander-editor-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
-            backups = {}
-            promoted = []
-            try:
-                for _, target in outputs:
-                    os.makedirs(os.path.dirname(target), exist_ok=True)
-                    if os.path.isfile(target):
-                        backup = self.backup_target(backup_root, target)
-                        os.makedirs(os.path.dirname(backup), exist_ok=True)
-                        shutil.copy2(target, backup); backups[target] = backup
-                for source, target in outputs:
-                    temporary = target + ".commander-tmp"
-                    shutil.copy2(source, temporary)
-                    os.replace(temporary, target)
-                    promoted.append(target)
-            except BaseException:
-                for target in reversed(promoted):
-                    if target in backups: shutil.copy2(backups[target], target)
-                    elif os.path.exists(target): os.unlink(target)
-                raise
+            staged_files = []
+            for source, target in outputs:
+                with open(source, "rb") as stream:
+                    staged_files.append((stream.read(), target))
+            backup = self._promote(staged_files, "commander-editor")
             self._view = None
             try:
                 warnings = self.commanders()["warnings"]
@@ -691,7 +674,7 @@ class Project:
                 "warnings": warnings, "rules": {str(k): v for k, v in sorted(rules.items())}, "captainChoice": choice,
                 "tables": changed, "dll": os.path.join(self.work_paths["dll"], os.path.basename(self.dll)) if dll_candidate else None,
                 "localisation": os.path.join(self.game_data, "resources.assets") if localisation_output else None,
-                "unlockRanks": unlock_ranks, "backup": backup_root if backups else None}
+                "unlockRanks": unlock_ranks, "backup": backup}
 
     # ---- squadrons (fighter squadron prefabs in sharedassets9.assets) ----
     def _squadron_source(self, fresh=False):
@@ -906,7 +889,7 @@ class Project:
             source = target
             if not os.path.isfile(source) and self.bundles:
                 source = os.path.join(self.bundles, mechanics.FILE)
-            settings = mechanics.read(source)
+            settings, saved = mechanics.read(source), {}
             if body is not None:
                 for key in mechanics.DEFAULTS:
                     if key in body:
@@ -920,9 +903,26 @@ class Project:
                         if type(body[key]) is not bool:
                             raise ValueError(key + " must be true or false")
                         settings[key] = body[key]
-                mechanics.write(target, settings)
+                saved["backup"] = self._save_settings(target, lambda path: mechanics.write(path, settings), "mechanics")
             ships = mechanics.refit_ships(self.view())
-        return dict(settings, refit_ships=[{"id": ship, "name": name} for ship, name in ships.items()])
+        return dict(settings, **saved, refit_ships=[{"id": ship, "name": name} for ship, name in ships.items()])
+
+    def _save_settings(self, target, write, label, *related):
+        """let write(path) change a copy of a small settings file (and the `related` files beside it), then promote or
+        remove what changed, with a backup. Returns the backup folder (or None)."""
+        import shutil, tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            files = [(path, os.path.join(folder, os.path.basename(path))) for path in (target, *related)]
+            for path, copy in files:
+                if os.path.isfile(path): shutil.copy2(path, copy)
+            write(files[0][1])
+            outputs, remove = [], []
+            for path, copy in files:
+                old = open(path, "rb").read() if os.path.isfile(path) else None
+                new = open(copy, "rb").read() if os.path.isfile(copy) else None
+                if new is None and old is not None: remove.append(path)
+                elif new != old: outputs.append((new, path))
+        return self._promote(outputs, label, remove)
 
     def _skirmish_file(self):
         from deadlock_tools import skirmish
@@ -956,13 +956,18 @@ class Project:
         ships = str(body.get("ships", "")).strip()
         campaign = str(body.get("campaign_ships", "")).strip()
         caps = body.get("fleet_caps")
+        log = []
+
+        def write(path):
+            log.extend(skirmish.update(path, ships=int(ships) if ships else None, clear_ships=not ships,
+                                       fleet_caps=skirmish.parse_caps(caps) if caps is not None and str(caps).strip().lower() != "default" else None,
+                                       clear_caps=caps is None or str(caps).strip().lower() == "default",
+                                       campaign_ships=int(campaign) if campaign else None, clear_campaign=not campaign)[1])
+
         with self.lock:
-            settings, log = skirmish.update(self._skirmish_file(),
-                                            ships=int(ships) if ships else None, clear_ships=not ships,
-                                            fleet_caps=skirmish.parse_caps(caps) if caps is not None and str(caps).strip().lower() != "default" else None,
-                                            clear_caps=caps is None or str(caps).strip().lower() == "default",
-                                            campaign_ships=int(campaign) if campaign else None, clear_campaign=not campaign)
-        return {"ok": True, "log": log or ["no change"], **self.skirmish_settings()}
+            path = self._skirmish_file()
+            backup = self._save_settings(path, write, "fleet-limits", os.path.join(os.path.dirname(path), skirmish.OLD_FILE))
+        return {"ok": True, "log": log or ["no change"], "backup": backup, **self.skirmish_settings()}
 
     def jamming(self, body=None):
         """global jamming penalty, per-jammer overrides and the squadron types / ships to choose from"""
@@ -1209,14 +1214,14 @@ class Project:
         return {"ok": True, "id": type_id, "name": prefab_name, "files": [os.path.basename(t) for _d, t in outputs],
                 "backup": backup, "log": log}
 
-    def _promote(self, outputs, label):
-        """copy [(staged bytes, target path)] into the work tree atomically, backing up what they replace;
-        on any failure every target is restored. Returns the backup folder (or None)."""
+    def _promote(self, outputs, label, remove=()):
+        """copy [(staged bytes, target path)] into the work tree atomically and delete the `remove` paths, backing up
+        what they replace; on any failure every target is restored. Returns the backup folder (or None)."""
         import datetime, shutil, tempfile
         backup_root = None
         backups, promoted = {}, []
         try:
-            for _data, target in outputs:
+            for target in [target for _data, target in outputs] + list(remove):
                 if os.path.isfile(target):
                     if backup_root is None:
                         os.makedirs(self.backups, exist_ok=True)
@@ -1236,6 +1241,10 @@ class Project:
                 finally:
                     if os.path.exists(temporary):
                         os.unlink(temporary)
+            for target in remove:
+                if target in backups:
+                    os.unlink(target)
+                    promoted.append(target)
         except BaseException:
             for target in reversed(promoted):
                 if target in backups: shutil.copy2(backups[target], target)
@@ -1394,7 +1403,7 @@ class Project:
 
     def save_bays(self, body):
         """apply a bay layout to the bundle, promote it into the work tree and lower the ship's slot counts for removals"""
-        import datetime, shutil, tempfile
+        import tempfile
         from deadlock_tools import bays as bymod
         path = body["path"]
         if not os.path.isfile(path): raise ValueError("bundle not found: %s" % path)
@@ -1405,12 +1414,9 @@ class Project:
             fd, staged = tempfile.mkstemp(prefix=".bays-", dir=self.stage_root if os.path.isdir(self.stage_root) else None); os.close(fd)
             try:
                 result = bymod.apply(path, staged, body.get("layout") or {})
-                backup = None
-                if os.path.isfile(target):
-                    backup_root = os.path.join(self.backups, "bays-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
-                    backup = self.backup_target(backup_root, target); os.makedirs(os.path.dirname(backup), exist_ok=True); shutil.copy2(target, backup)
-                os.makedirs(os.path.dirname(target), exist_ok=True)
-                shutil.copy2(staged, target + ".bays-tmp"); os.replace(target + ".bays-tmp", target)
+                with open(staged, "rb") as stream:
+                    backup_root = self._promote([(stream.read(), target)], "bays")
+                backup = self.backup_target(backup_root, target) if backup_root else None
             finally:
                 if os.path.exists(staged): os.unlink(staged)
         edits = []
@@ -1725,8 +1731,7 @@ class Project:
         return {"ok": r.returncode == 0, "output": self.tool_output(r), "cmd": " ".join(cmd[3:])}
 
     def localisation(self, body):
-        import tempfile
-
+        backup = None
         staged = os.path.join(self.game_data, "resources.assets")
         requested = body.get("source") or ""
         levels = self.levels if os.path.isdir(self.levels) else os.path.dirname(self.levels)
@@ -1750,24 +1755,16 @@ class Project:
                 output = catalogue.update(table, edit["revision"], edit["id"], edit["create"],
                                           edit["translations"], edit.get("note", ""))
                 if output != original:
-                    os.makedirs(self.game_data, exist_ok=True)
-                    fd, temporary = tempfile.mkstemp(prefix=".localisation-", dir=self.game_data)
-                    try:
-                        with os.fdopen(fd, "wb") as stream:
-                            stream.write(output)
-                        with open(source, "rb") as stream:
-                            if stream.read() != original:
-                                raise ValueError("Localisation changed on disk. Reload before saving.")
-                        if source != staged and os.path.exists(staged):
-                            raise ValueError("A working localisation file appeared. Reload before saving.")
-                        os.replace(temporary, staged)
-                    finally:
-                        if os.path.exists(temporary):
-                            os.unlink(temporary)
+                    with open(source, "rb") as stream:
+                        if stream.read() != original:
+                            raise ValueError("Localisation changed on disk. Reload before saving.")
+                    if source != staged and os.path.exists(staged):
+                        raise ValueError("A working localisation file appeared. Reload before saving.")
+                    backup = self._promote([(output, staged)], "localisation")
                     source, catalogue = staged, loc.Localisation(output)
             result = catalogue.table(table)
             result.update({
-                "source": source, "staged": source == staged, "revision": catalogue.revision,
+                "source": source, "staged": source == staged, "revision": catalogue.revision, "backup": backup,
                 "tables": [name for name in loc.TABLE_NAMES if name in catalogue.tables],
             })
             if body.get("include_ships"):
@@ -1793,41 +1790,16 @@ class Project:
         return levels, files
 
     def stage_armaments(self, sources, original, changes):
-        import shutil
-        import tempfile
-        from pathlib import Path
-
-        if not changes:
-            return []
-        os.makedirs(self.game_data, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".armaments-", dir=self.game_data) as directory:
-            patch = Path(directory)
-            backup = patch / "before"
-            backup.mkdir()
-            for name, data in changes.items():
-                if sources[name].read_bytes() != original[name]:
-                    raise ValueError(f"{name} changed on disk. Reload before saving.")
-                target = Path(self.game_data) / name
-                if target.is_file():
-                    if target != sources[name]:
-                        raise ValueError(f"A working copy of {name} appeared. Reload before saving.")
-                    shutil.copy2(target, backup / name)
-                (patch / name).write_bytes(data)
-            committed = []
-            try:
-                for name in changes:
-                    os.replace(patch / name, Path(self.game_data) / name)
-                    committed.append(name)
-            except OSError:
-                for name in reversed(committed):
-                    target = Path(self.game_data) / name
-                    previous = backup / name
-                    if previous.exists():
-                        os.replace(previous, target)
-                    else:
-                        target.unlink()
-                raise
-        return [str(Path(self.game_data) / name) for name in committed]
+        """promote changed armament files; returns the result fields: the written paths and the backup folder"""
+        outputs = []
+        for name, data in changes.items():
+            if sources[name].read_bytes() != original[name]:
+                raise ValueError(f"{name} changed on disk. Reload before saving.")
+            target = os.path.join(self.game_data, name)
+            if os.path.isfile(target) and not config.same_file(target, sources[name]):
+                raise ValueError(f"A working copy of {name} appeared. Reload before saving.")
+            outputs.append((data, target))
+        return {"output": [target for _data, target in outputs], "backup": self._promote(outputs, "armaments")}
 
     def armaments(self, body):
         from hashlib import sha256
@@ -1850,7 +1822,7 @@ class Project:
                     if edit["clone"] and next(row for row in verified.rows() if row["id"] == edit["id"]) != next(
                             row for row in data.rows() if row["id"] == edit["id"]):
                         raise ValueError("Cloning changed the donor weapon.")
-                    result.update(id=key, output=self.stage_armaments(paths, original, changes))
+                    result.update(id=key, **self.stage_armaments(paths, original, changes))
                     data = verified
                 result.update(rows=data.rows(), revision=data.revision, fields=wd.FIELDS)
             elif kind == "munitions":
@@ -1885,7 +1857,7 @@ class Project:
                                 raise ValueError(f"The munition failed its round-trip check in {name}.")
                             if output != data:
                                 changes[name] = output
-                    result.update(id=key, output=self.stage_armaments(paths, original, changes))
+                    result.update(id=key, **self.stage_armaments(paths, original, changes))
                     original = {**original, **changes}
                 result.update(rows=wd.munition_rows(original["level5"], self.S),
                               revision=revision(original), fields=wd.MUNITION_FIELDS)
@@ -4537,8 +4509,9 @@ function mechanicsDllCard(){
    seen.add(ids[0]);return ids.map(Number)})};
  api('/api/dll/mechanics',{}).then(r=>{update(r);save.disabled=false}).catch(e=>{status.textContent=e.message});
  save.onclick=async()=>{if(!turns.reportValidity()||!replay.reportValidity())return;save.disabled=true;try{
-   update(await api('/api/dll/mechanics/save',{campaign_refit:refit.checked,campaign_refit_turns:turns.valueAsNumber,campaign_refit_pairs:readPairs(),drone_self_targeting:drones.checked,magazine_loadout_display:magazine.checked,performance_log:perf.checked,replay_preloaded_rounds:replay.valueAsNumber}));
-   status.textContent='Saved. Restart the game after installing the settings.';
+   const saved=await api('/api/dll/mechanics/save',{campaign_refit:refit.checked,campaign_refit_turns:turns.valueAsNumber,campaign_refit_pairs:readPairs(),drone_self_targeting:drones.checked,magazine_loadout_display:magazine.checked,performance_log:perf.checked,replay_preloaded_rounds:replay.valueAsNumber});
+   update(saved);
+   status.textContent='Saved. Restart the game after installing the settings.'+(saved.backup?' (backup: '+saved.backup+')':'');
  }catch(e){status.textContent=e.message}finally{save.disabled=false}};
  return el('div',{class:'card'},el('h3',{},'Mechanics'),
    el('label',{class:'f chk'},refit,'Campaign ship refit'),
@@ -4560,7 +4533,7 @@ function skirmishDllCard(){
  const load=async()=>{try{const r=await api('/api/dll/skirmish',{});ships.value=r.ships??'';caps.value=r.fleet_caps?(r.fleet_caps.join(', ')||'none'):r.default_caps.join(', ');campaign.value=r.campaign_ships??'';
    note.textContent=`Level data: ${r.level_ships??'?'} ships per skirmish fleet, ${r.level_campaign_ships??'?'} capital ships per campaign fleet (Ship database tools → Fleet limits); a value here overrides it. Saved to ${r.file}.`}catch(e){note.textContent=e.message}};
  const save=async(reset)=>{msg.className='hint';msg.textContent='saving…';
-   try{const r=await api('/api/dll/skirmish/save',reset?{ships:'',fleet_caps:null,campaign_ships:''}:{ships:ships.value,fleet_caps:caps.value,campaign_ships:campaign.value});msg.className='msg-ok';msg.textContent=r.log.join(' | ');await load();loadDll()}
+   try{const r=await api('/api/dll/skirmish/save',reset?{ships:'',fleet_caps:null,campaign_ships:''}:{ships:ships.value,fleet_caps:caps.value,campaign_ships:campaign.value});msg.className='msg-ok';msg.textContent=r.log.join(' | ')+(r.backup?' (backup: '+r.backup+')':'');await load();loadDll()}
    catch(e){msg.className='msg-bad';msg.textContent=e.message}};
  load();
  return el('div',{class:'card'},el('h3',{},'Fleet limits'),
@@ -4711,7 +4684,7 @@ function loadLocalisation(ship=''){
        edit:{revision:model.revision,id:id.valueAsNumber,create,translations:values,note:note.value}});
      if(token!==request)return;
      show(result,name,id.valueAsNumber);
-     message('Saved string #'+id.value+' to '+result.source,'msg-ok');
+     message('Saved string #'+id.value+' to '+result.source+(result.backup?' (backup: '+result.backup+')':''),'msg-ok');
    }catch(error){if(token===request)message(error.message,'msg-bad')}
    finally{if(token===request)busy=false;button.disabled=false}
  }
@@ -4842,7 +4815,7 @@ function loadArmaments(){
        name:name.value,descriptionID:description.valueAsNumber,fields:values}});
      if(token!==request)return;
      show(result);status.className='msg-ok';
-     status.textContent=result.output.length?(clone?'Cloned weapon #':'Saved #')+result.id+' to '+result.output.length+' working files.':'No changes to save.';
+     status.textContent=result.output.length?(clone?'Cloned weapon #':'Saved #')+result.id+' to '+result.output.length+' working files'+(result.backup?' (backup: '+result.backup+')':'')+'.':'No changes to save.';
    }catch(error){if(token===request){status.className='msg-bad';status.textContent=error.message}}
    finally{if(token===request)busy=false;button.disabled=false}
  }

@@ -100,10 +100,11 @@ In **Bundle file**, select your installed Mercury bundle and use **Inspect curre
 
 ## Backups
 
-Every file the editor or a tool replaces in the work tree is first copied to the backups folder, one subfolder per
+Every file the editor replaces or removes in the work tree is first copied to the backups folder, one subfolder per
 save (`<label>-<date>-<time>/`, keeping the path relative to the work folder). By default that is `work-backups/`
 beside the work folder; set another with **Backups folder** on the Settings tab or `config --backups PATH`. It must be
 outside the work folder, because the work folder mirrors `BSG_Data/` and is merged into the game.
+In a terminal, `missions`, `campaigns`, `commanders` and `mod` keep the same backups; the other commands make none.
 
 ## Install, verify, and roll back
 
