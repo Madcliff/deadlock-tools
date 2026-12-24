@@ -297,6 +297,30 @@ prerequisite loops. The checks warn about things that save but may not play as i
 Officers keep abilities they already own when the rules change. The rules apply to later promotions, Academy
 respecs and AI promotions.
 
+### Story missions
+
+`python -m deadlock_tools missions` views and edits the story missions, like the editor's **Missions** tab. Changes go to the work folder with a backup of what they replace. It needs the game's complete `BSG_Data` as `levels`. See [game/custom-campaigns.md](game/custom-campaigns.md) for how missions are stored.
+
+| Command | Effect |
+|---|---|
+| `list [TEXT] [--json]` | Every mission: number, title, scene, map location, rewards, campaigns. |
+| `show MISSION [--json]` | One mission and its numbered enemy ships. `MISSION` is a number or a scene name. |
+| `ships`, `locations` | Ship types that can be added, and places on the campaign map. |
+| `set MISSION [--location PLACE] [--tylium N] [--rp N]` | Location and rewards. Ghost Fleet Offensive and Armistice pick locations in their scripts, so those can't be set. |
+| `enemy MISSION ENEMY [--round N\|start] [--veterancy V] [--difficulty D] [--position X,Y,Z]` | Change one enemy ship. `--difficulty` is the lowest difficulty that has the ship. Write `--position=X,Y,Z` when X is negative. |
+| `add MISSION SHIP [--from SCENE:N]` | Add an enemy ship, with the options of `enemy`. It is a copy of a ship in some mission and brings that ship's loadout. Needs the `ui-assets` support, which the downloads include. |
+| `remove MISSION ENEMY` | Remove an enemy ship. Refused for ships the mission's objectives or script use. |
+| `copy MISSION SCENE [--title T]` | Add a copy as a new mission with its own scene file. The game offers it only once a campaign script uses it. |
+
+A mission shared by two campaigns changes in both. A battle saved before the change keeps its ships. Don't use a copied mission in one of the game's own campaigns: its number is above 61, which would unlock every ship.
+
+```bash
+python -m deadlock_tools missions show 4
+python -m deadlock_tools missions add 4 phobos --round 3 --position=1000,0,-1500
+python -m deadlock_tools missions set 4 --location Scorpia --rp 600
+python -m deadlock_tools missions copy 4 my_mission_1 --title "Ambush at Scorpia"
+```
+
 ## Mod packages
 
 ```sh

@@ -129,6 +129,18 @@ Commander rank extension reports the first rank that exceeds the XP limit. A gro
 
 **Save enemy fleets** writes all staged fleet, set and difficulty changes. `--json` on the CLI lists what the pages show.
 
+## Missions
+
+| Control | Button | Endpoint → tool |
+|---|---|---|
+| Mission list with campaign and text filters | – | `/api/missions` → `missions list` |
+| Map location, Tylium reward, RP reward | Save mission | `/api/missions/save` → `missions set` |
+| Enemy ships: arrival round, veterancy, lowest difficulty, position (fields, or drag on the map) | Save mission | `/api/missions/save` → `missions enemy` |
+| **Add enemy ship** (19 ship types), **Remove** | Save mission | `/api/missions/save` → `missions add`, `missions remove` |
+| Copy this mission (scene name, title) | **Copy mission** (immediate) | `/api/missions/copy` → `missions copy` |
+
+`missions ships` and `missions locations` list what the two selection boxes offer.
+
 ## Database
 
 The remaining `shipdb` table commands, grouped by subject: Ships (list, inspect, veterancy, XP per rank, copy
