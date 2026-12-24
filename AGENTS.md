@@ -77,5 +77,6 @@ Call it directly to rebuild the DLL without the GUI.
 3. Commit "Prepare Deadlock Tools vX.Y.Z", push `main`, then
    `gh release create vX.Y.Z --target main --title "Deadlock Tools X.Y.Z" --notes-file docs/release-notes-X.Y.Z.md`.
 
-Publishing a release triggers `.github/workflows/windows.yml`. It builds `DeadlockTools.exe`, smoke-tests it and
-attaches `DeadlockTools-Windows-x64.zip` and `deadlock.pyz` to the release; check that both builds pass.
+Publishing a release triggers `.github/workflows/windows.yml`. It builds and smoke-tests a Windows and a Linux
+download, then attaches `DeadlockTools-Windows-x64.zip`, `DeadlockTools-Linux-x64.tar.gz` and `deadlock.pyz` to the
+release; check that both builds pass and all three files are there.
