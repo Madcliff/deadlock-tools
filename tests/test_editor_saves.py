@@ -1,5 +1,5 @@
 """The editor's saves: rollback of a failed DLL update, repair shortcut key files, missing build tools, Database tab
-backups and squadron tables, damaged commander settings and invalid numbers.
+backups and squadron tables, backups of the other saves, damaged commander settings and invalid numbers.
 
 Needs tests/regression_inputs.json ("levels", "dll", "managed", "game_data", "mercury_enc" = vanilla copies). The key file
 test also needs UnityPy."""
@@ -123,6 +123,89 @@ class EditorSaves(unittest.TestCase):
             for new, old in zip(found[3]["objects"], original[3]["objects"]):
                 self.assertEqual(new["MaxHullPoints"], prefab["hull"] if new["id"] == prefab["squadronShipType"] else old["MaxHullPoints"])
         self.assertGreater(tables, 1)
+
+    def assert_backup(self, project, backup, before):
+        """the backup folder holds exactly these earlier work files"""
+        found = {os.path.join(project.work, os.path.relpath(os.path.join(folder, name), backup)): read(os.path.join(folder, name))
+                 for folder, _dirs, names in os.walk(backup) for name in names}
+        self.assertEqual(found, before)
+
+    def test_settings_saves_keep_a_backup(self):
+        project = self.project(INPUTS["levels"])
+        mechanics = os.path.join(project.work_paths["bundles"], "deadlock-mechanics.txt")
+        self.assertIsNone(project.mechanics_settings({"performance_log": True})["backup"])      # nothing to replace yet
+        before = {mechanics: read(mechanics)}
+        self.assertIsNone(project.mechanics_settings({"performance_log": True})["backup"])      # no change
+        result = project.mechanics_settings({"performance_log": False})
+        self.assertNotEqual(read(mechanics), before[mechanics])
+        self.assert_backup(project, result["backup"], before)
+
+        fleet = project._skirmish_file(); old = os.path.join(os.path.dirname(fleet), "deadlock-skirmish.txt")
+        with open(old, "w") as stream: stream.write("ships 12\n")
+        before = {old: read(old)}
+        result = project.save_skirmish_settings({"ships": "15"})                                # replaces the old-name file
+        self.assertFalse(os.path.exists(old))
+        self.assertEqual(result["ships"], 15)
+        self.assert_backup(project, result["backup"], before)
+        before = {fleet: read(fleet)}
+        result = project.save_skirmish_settings({"ships": ""})                                  # a reset removes the file
+        self.assertFalse(os.path.exists(fleet))
+        self.assert_backup(project, result["backup"], before)
+
+    def test_a_failed_removal_restores_the_files(self):
+        project = self.project(INPUTS["levels"])
+        project.save_skirmish_settings({"ships": "15"})
+        fleet = project._skirmish_file(); before, real = read(fleet), os.unlink
+        blocked = os.path.join(project.work_paths["bundles"], "blocked.txt")
+        with open(blocked, "w") as stream: stream.write("kept")
+
+        def fail(path, *args, **kwargs):
+            if path == blocked: raise OSError("blocked")
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(editor.os, "unlink", fail):
+            with self.assertRaisesRegex(OSError, "blocked"): project._promote([(b"new", fleet + ".new")], "test", [fleet, blocked])
+        self.assertEqual((read(fleet), read(blocked)), (before, b"kept"))
+        self.assertFalse(os.path.exists(fleet + ".new"))
+
+    def test_armament_saves_keep_a_backup(self):
+        project = self.project(INPUTS["game_data"] if INPUTS.get("game_data") else INPUTS["levels"])
+
+        def save(scale):
+            model = project.armaments({"kind": "munitions"})
+            row = next(row for row in model["rows"] if any(type(v) is float and v > 1 for v in row["fields"].values()))
+            field = next(key for key, v in row["fields"].items() if type(v) is float and v > 1)
+            return project.armaments({"kind": "munitions", "edit": {"revision": model["revision"], "id": row["id"],
+                                      "fields": {**row["fields"], field: row["fields"][field] * scale}}})
+
+        result = save(2)
+        self.assertIsNone(result["backup"])
+        before = {path: read(path) for path in result["output"]}
+        result = save(2)
+        self.assertTrue(before)
+        self.assert_backup(project, result["backup"], before)
+
+    @unittest.skipUnless(INPUTS.get("resources"), "needs resources")
+    def test_localisation_saves_keep_a_backup(self):
+        project = self.project(INPUTS["levels"])
+
+        def save(text):
+            model = project.localisation({"source": INPUTS["resources"]})
+            row = next(row for row in model["rows"] if "en" in row["translations"] and not row["duplicates"])
+            return project.localisation({"edit": {"revision": model["revision"], "id": row["id"], "create": False,
+                                                  "translations": {"en": text}}})
+
+        self.assertIsNone(save("First")["backup"])
+        path = os.path.join(project.game_data, "resources.assets"); before = {path: read(path)}
+        self.assert_backup(project, save("Second")["backup"], before)
+
+    @unittest.skipUnless(INPUTS.get("mercury_dec"), "needs mercury_dec")
+    def test_bay_saves_in_the_same_second_keep_both_backups(self):
+        project = self.project(INPUTS["levels"])
+        first, second, third = (project.save_bays({"path": INPUTS["mercury_dec"]}) for _ in range(3))
+        self.assertIsNone(first["backup"])
+        self.assertNotEqual(second["backup"], third["backup"])
+        self.assertTrue(os.path.isfile(second["backup"]) and os.path.isfile(third["backup"]))
 
     def test_damaged_commander_settings_are_reported(self):
         project = self.project(INPUTS["levels"]); path = project.commander_levels_path
