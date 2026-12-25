@@ -6,7 +6,7 @@
   C# compiler and everything else the build needs. You no longer need bash, Mono or Mono.Cecil.
 - **Windows can now build custom ship modules, commander abilities and copied ships, squadrons and munitions.** Before,
   these saves failed there.
-- The Linux download is about 10 MB larger. It needs glibc 2.29 or newer; the 2.28 stated before was too low for some
+- The Linux download is about 8 MB larger. It needs glibc 2.29 or newer; the 2.28 stated before was too low for some
   UI edits.
 
 ## Install to game
