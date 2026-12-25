@@ -33,7 +33,6 @@ LABELS = {
 }
 NAME = re.compile(r"(?P<label>.+?)-(?P<stamp>\d{8}-\d{6})(?:-.*)?$")
 WORK_PARTS = ("BSG_Data/", ".deadlock-tools/")
-GAME_INSTALLS = "game-installs"                       # game files replaced by an install; not work-folder saves
 
 
 def describe(label):
@@ -99,7 +98,7 @@ def _read(project, name):
 def load(project):
     """(the restorable backups, newest first; the number of other folders in the backups folder)"""
     try:
-        names = [entry.name for entry in os.scandir(project.backups) if entry.is_dir() and entry.name != GAME_INSTALLS]
+        names = [entry.name for entry in os.scandir(project.backups) if entry.is_dir()]
     except FileNotFoundError:
         return [], 0
     found = [backup for backup in map(lambda name: _read(project, name), names) if backup]

@@ -1,5 +1,12 @@
 # Unreleased changes
 
+## Install to game
+
+- New **Install to game** button on the Missions, Campaigns and Mods tabs, and a matching `install` command. It copies everything you saved into the game, so you no longer copy files by hand.
+- **Undo last install** puts the replaced files back and removes the new ones.
+- It won't install while the game is running, and puts the game back if a copy fails.
+- New **Game folder** setting, for when the editor reads its originals from somewhere else.
+
 ## Backups
 
 - New **Backups** tab, and a matching `backups` command, to undo saves. **Undo this save** puts the files of one save back as they were before it. **Undo this and newer** takes the whole work folder back to before that save. The editor shows what will change and asks first, and a restore can be undone the same way.

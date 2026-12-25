@@ -96,10 +96,10 @@ class Backups(unittest.TestCase):
         self.folder("editor-update-20261124-023448", "Managed/Assembly-CSharp.dll")      # does not say where the file belongs
         self.folder("install-gog-commander-tree-20261207-081327", "BSG_Data/level5")     # made by hand, from the game
         self.folder("notes", "BSG_Data/level5")
-        self.folder("game-installs/20261224-120000", "BSG_Data/level5")                  # Install to game
+        self.folder("install-20261224-120000-abc", "BSG_Data/level5")                    # Install to game
         data = backups.overview(self.project)
         self.assertEqual([b["title"] for b in data["backups"]], ["Ship stats"])
-        self.assertEqual(data["other"], 3)
+        self.assertEqual(data["other"], 4)
         backups.restore(self.project, "ship-levels-20261128-041045-abc")
         self.assertEqual(self.tree(), {"level5": "old"})
 
