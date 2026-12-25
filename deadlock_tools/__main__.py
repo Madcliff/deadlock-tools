@@ -11,6 +11,7 @@ tools:
   dll       patch Assembly-CSharp.dll (max rank, command nodes, munition load, repair shortcuts)
   ui        adjust game UI assets for ships with expanded slot lists
   mod       export, preview, and stage mod packages
+  backups   undo saves: list the backups and put their files back
   gui       the graphical editor in your web browser (all of the above as forms)
 
 Results continue in the configured work folder's BSG_Data tree; edits stack until you pass --fresh.
@@ -28,6 +29,7 @@ TOOLS = {
     "campaigns": ("deadlock_tools.campaign_cli", "main"),
     "dll": ("deadlock_tools.dll", "main"),
     "ui": ("deadlock_tools.ui", "main"),
+    "backups": ("deadlock_tools.backups", "main"),
     "mod": ("deadlock_tools.modpack", "main"),
     "gui": ("deadlock_tools.editor", "main"),
 }
