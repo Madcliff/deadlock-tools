@@ -7,6 +7,7 @@ tools and the GUI alike:
     dll      the game's Assembly-CSharp.dll
     bundles  folder with ship bundles (encrypted game files or decrypted .dec)
     work     editable work folder (default: work/ in the project folder)
+    game     the game folder `install` writes to (default: the one that holds `levels`)
 
 Relative paths in deadlock.json are relative to the project folder. Every tool also takes --levels / --dll / --bundles
 on the command line, which win over the file. Optional command-line -o overrides are temporary per-run destinations.
@@ -19,7 +20,7 @@ The work folder mirrors the game's BSG_Data layout:
     work/.deadlock-tools/             editor staging and decrypted scratch
 
 The work copy takes priority over the configured source. Edits stack there; --fresh starts again from the configured
-original. The originals are never written to.
+original. Only `install` writes to the game (game_install.py).
 """
 import json
 import os
@@ -35,8 +36,8 @@ elif os.path.isfile(PROJECT_DIR):
 SETTINGS_FILE = os.path.join(PROJECT_DIR, "deadlock.json")
 OLD_SETTINGS_FILE = os.path.expanduser("~/.deadlock_ships.json")      # the GUI's settings before the reorganisation
 
-KEYS = ("levels", "dll", "bundles", "work", "backups")
-DEFAULTS = {"levels": "", "dll": "", "bundles": "", "work": "work", "backups": ""}
+KEYS = ("levels", "dll", "bundles", "work", "backups", "game")
+DEFAULTS = {"levels": "", "dll": "", "bundles": "", "work": "work", "backups": "", "game": ""}
 WORK_PATHS = {"levels": (), "dll": ("Managed",), "bundles": ("StreamingAssets",)}
 KINDS = tuple(WORK_PATHS)
 HELP = {
@@ -45,6 +46,7 @@ HELP = {
     "bundles": "folder with ship bundles",
     "work": "editable work folder",
     "backups": "folder for backups of replaced files (default: <work>-backups beside the work folder)",
+    "game": "game folder to install into (default: the one that holds the level folder)",
 }
 
 
