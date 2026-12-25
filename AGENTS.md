@@ -14,8 +14,8 @@ current state of the work and the open items.
   - `shipdb.py`: level tables.
   - `dll.py`: DLL patches and DLL-page options.
   - `squadron_types.py`, `munition_types.py`, `jamming.py`, `flak.py`, `skirmish.py`: feature modules.
-- `dll_modules/*.cs`: custom-module C# compiled into the game DLL by `scripts/build_custom_modules.sh` +
-  `scripts/merge_custom_modules.cs` (Mono.Cecil). Their hooks into game code are injected in `merge_custom_modules.cs`.
+- `dll_modules/*.cs`: custom-module C# compiled into the game DLL by `dll_build.py` (`dllbuild modules`) +
+  `scripts/merge_custom_modules.cs` (Mono.Cecil). A new source file goes in both lists in `dll_build.py`. Their hooks into game code are injected in `merge_custom_modules.cs`.
 - `docs/`:
   - `cli-reference.md`: every CLI option.
   - `gui-map.md`: every GUI control → endpoint → CLI tool.
@@ -44,7 +44,8 @@ current state of the work and the open items.
 ```bash
 python -m unittest discover -s tests          # full suite; prefix PYTHONPATH with the UnityPy folder (HANDOFF.local.md)
 python scripts/build_pyz.py                   # dist/deadlock.pyz; rebuild after any change, the GUI user runs it
-bash scripts/build_custom_modules.sh MANAGED SOURCE_DLL OUT_DLL   # custom-module DLL candidate
+python scripts/build_dll_tools.py             # dist/dll-tools: compiler, Mono.Cecil, merge programs; rerun after editing scripts/*.cs
+python -m deadlock_tools dllbuild modules MANAGED SOURCE_DLL OUT_DLL   # custom-module DLL candidate
 ```
 
 The editor's **Save ship** rebuilds the work-tree DLL through `Project.editor_update(bundle)` in `editor.py`. That path:

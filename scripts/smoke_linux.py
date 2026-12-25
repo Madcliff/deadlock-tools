@@ -36,6 +36,7 @@ def main():
         run(app, "config", "--work", str(tmp / "mod work"))
         assert Path(json.loads((folder / "deadlock.json").read_text())["work"]) == tmp / "mod work"
         run(str(folder / "python/bin/python3"), "-c", UI_CHECK, str(folder / "deadlock.pyz"))
+        run(app, "dllbuild", "check")                         # with its own compiler and Mono: none on PATH
         run(app, "gui", "--install-launcher")
         entry = (tmp / "home/.local/share/applications/deadlock-tools.desktop").read_text()
         assert str(folder / "python/bin/python3") in entry, entry

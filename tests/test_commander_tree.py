@@ -1,12 +1,13 @@
 """Commander skill-tree rules (prerequisites, exclusions, branch depth, free choice, tiers) on vanilla data.
 
 The data tests need tests/regression_inputs.json ("levels" and "dll" = vanilla GOG 1.5.113 copies). The DLL build
-test also needs mono and mcs. Everything is written to temporary folders.
+test also needs the DLL build tools (dist/dll-tools or the system Mono). Everything is written to temporary folders.
 """
-import json, os, shutil, subprocess, sys, tempfile, unittest
+import json, os, subprocess, sys, tempfile, unittest
 
 from deadlock_tools import commander_editor as cmod
 from deadlock_tools import commander_tree as ctree
+from deadlock_tools import dll_build
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 INPUTS_FILE = os.path.join(HERE, "regression_inputs.json")
@@ -148,13 +149,8 @@ class VanillaTree(unittest.TestCase):
         ctree.normalize_rules(rules, set(by_id))
 
 
-def have_build_tools():
-    return all(shutil.which(tool) for tool in ("mono", "mcs")) and os.path.isfile(
-        "/usr/lib/mono/gac/Mono.Cecil/0.11.1.0__0738eb9f132ed756/Mono.Cecil.dll")
-
-
-@unittest.skipUnless(INPUTS.get("levels") and INPUTS.get("dll") and INPUTS.get("managed") and have_build_tools(),
-                     "needs regression inputs, mono and mcs")
+@unittest.skipUnless(INPUTS.get("levels") and INPUTS.get("dll") and INPUTS.get("managed") and dll_build.available(),
+                     "needs regression inputs and the DLL build tools")
 class CommandLine(unittest.TestCase):
     """`commanders set/choice/tree/export` end to end on a vanilla copy, with the DLL build."""
 

@@ -201,6 +201,19 @@ of the old patches, rebuild from an unpatched DLL. The editor's custom-module bu
 
 `dll revert` with no patch flags reverts all supported patches. The `dll armour`, `dll revive`, and `dll munition` subcommands also provide single-patch operations with `--check` and `--revert`. Repair shortcut changes also stage the relevant key mappings and descriptions. The tool checks for expected code patterns before patching.
 
+### Building the DLL
+
+`dllbuild` runs the build steps behind **Save ship**, **Save commander tree** and the copy commands. The editor and the
+other tools call it for you; use it directly to try changed C# code. It writes only `OUTPUT` and never installs.
+
+| Command | Effect |
+|---|---|
+| `dllbuild modules MANAGED INPUT OUTPUT` | Compile `dll_modules/` and merge every module into a copy of `INPUT`. `MANAGED` is the game's `Managed` folder. |
+| `dllbuild stats MANAGED INPUT OUTPUT` | Merge the commander stat effects only. |
+| `dllbuild levels MANAGED INPUT OUTPUT SOURCE_CS` | Merge the generated commander unlock-level code. |
+| `dllbuild enum MANAGED INPUT OUTPUT [--squadron\|--munition] ID=NAME ...` | Add ship, squadron or munition types. |
+| `dllbuild check` | Test the build tools. Needs no game files. |
+
 ## Bundle conversion
 
 ```bash

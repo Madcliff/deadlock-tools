@@ -51,6 +51,7 @@ def main():
         copy_python(source, folder / "python")
         shutil.copy2(DIST / "deadlock.pyz", folder)
         shutil.copy2(ROOT / "LICENSE", folder)
+        shutil.copy2(DIST / "dll-tools/LICENSES.txt", folder / "LICENSES-mono.txt")
         (folder / NAME).write_text(START, encoding="utf-8")
         (folder / NAME).chmod(0o755)
         with tarfile.open(archive, "w:gz") as output:

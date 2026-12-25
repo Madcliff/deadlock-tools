@@ -33,6 +33,7 @@ TOOLS = {
     "install": ("deadlock_tools.game_install", "main"),
     "backups": ("deadlock_tools.backups", "main"),
     "mod": ("deadlock_tools.modpack", "main"),
+    "dllbuild": ("deadlock_tools.dll_build", "main"),     # the DLL build steps the other tools run
     "gui": ("deadlock_tools.editor", "main"),
 }
 

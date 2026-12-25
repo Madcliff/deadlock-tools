@@ -263,7 +263,7 @@ def cli(a):
     os.makedirs(dll_dir, exist_ok=True)
     target = os.path.join(dll_dir, os.path.basename(a.dll))
     member = stypes.enum_name(name)
-    result = stypes.add(managed, dll_source, target + ".tmp", {munition_id: member}, sqt.config_stage(a), munition=True)
+    result = stypes.add(managed, dll_source, target + ".tmp", {munition_id: member}, munition=True)
     if result.returncode or not os.path.isfile(target + ".tmp"):
         raise SystemExit("could not add the munition enum member; nothing was written:\n" + (result.stdout + result.stderr)[-4000:])
     os.replace(target + ".tmp", target)

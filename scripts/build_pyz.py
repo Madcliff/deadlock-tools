@@ -9,6 +9,7 @@ Settings (deadlock.json) and the editable work tree are kept next to the .pyz fi
 The UI-asset dependencies (UnityPy, TypeTreeGeneratorAPI and everything they need) are ALWAYS bundled:
 by default they are installed fresh with pip for this Python and platform; --ui-assets DIR uses an existing
 install instead (a folder made with: pip install --target DIR "UnityPy>=1.25,<2" "TypeTreeGeneratorAPI>=0.0.10").
+The tools that build the custom-module DLL (scripts/build_dll_tools.py) are always bundled too.
 The build fails rather than produce a .pyz without them. The bundled native files only work on the same
 Python version and platform the .pyz was built with.
 """
@@ -50,15 +51,26 @@ def check_ui_assets(source):
 def bundle_ui_assets(source, target):
     if not (source / "UnityPy").is_dir() or not (source / "TypeTreeGeneratorAPI").is_dir():
         raise ValueError("--ui-assets must point to a directory with the installed UI dependencies")
-    payload = target / "ui-assets.zip"
-    with ZipFile(payload, "w", compression=ZIP_DEFLATED) as vendor:
-        for file in sorted(source.rglob("*")):
-            relative = file.relative_to(source)
-            if file.is_file() and "__pycache__" not in relative.parts and relative.parts[0] != "bin":
-                vendor.write(file, relative)
-    manifest = {"python": sys.implementation.cache_tag, "platform": sysconfig.get_platform(),
-                "sha256": hashlib.sha256(payload.read_bytes()).hexdigest()}
-    (target / "ui-assets.json").write_text(json.dumps(manifest), encoding="utf-8")
+    files = [file for file in sorted(source.rglob("*")) if file.is_file() and
+             "__pycache__" not in file.relative_to(source).parts and file.relative_to(source).parts[0] != "bin"]
+    write_payload(target, "ui-assets", source, files,
+                  python=sys.implementation.cache_tag, platform=sysconfig.get_platform())
+
+
+def bundle_dll_tools(source, target):
+    files = [file for file in sorted(source.rglob("*")) if file.is_file()]
+    write_payload(target, "dll-tools", source, files,
+                  programs=[name for name in ("mono/bin/mono",) if (source / name).is_file()])
+
+
+def write_payload(target, name, source, files, **manifest):
+    """<name>.zip and its <name>.json, which bundled_assets.unpack reads"""
+    payload = target / (name + ".zip")
+    with ZipFile(payload, "w", compression=ZIP_DEFLATED) as archive:
+        for file in files:
+            archive.write(file, file.relative_to(source))
+    manifest["sha256"] = hashlib.sha256(payload.read_bytes()).hexdigest()
+    (target / (name + ".json")).write_text(json.dumps(manifest), encoding="utf-8")
 
 
 def main():
@@ -71,11 +83,6 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copytree(os.path.join(ROOT, "deadlock_tools"), os.path.join(tmp, "deadlock_tools"),
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        os.makedirs(os.path.join(tmp, "scripts"))
-        for name in ("build_custom_modules.sh", "build_commander_modifiers.sh",
-                     "build_commander_ability_levels.sh", "add_ship_type_enum.sh",
-                     "add_ship_type_enum.cs", "merge_custom_modules.cs"):
-            shutil.copyfile(os.path.join(ROOT, "scripts", name), os.path.join(tmp, "scripts", name))
         shutil.copytree(os.path.join(ROOT, "dll_modules"), os.path.join(tmp, "dll_modules"),
                         ignore=shutil.ignore_patterns("*.md"))
         shutil.copyfile(os.path.join(ROOT, "LICENSE"), os.path.join(tmp, "LICENSE"))
@@ -86,6 +93,8 @@ def main():
             install_ui_assets(source)
         version = check_ui_assets(source)
         bundle_ui_assets(source, Path(tmp))
+        subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "build_dll_tools.py")], check=True)
+        bundle_dll_tools(Path(dist) / "dll-tools", Path(tmp))
         if source.parent == Path(tmp):
             shutil.rmtree(source)
         print("bundled UnityPy", version, "for", sys.implementation.cache_tag, sysconfig.get_platform())

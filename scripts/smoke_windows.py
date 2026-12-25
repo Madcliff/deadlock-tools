@@ -41,6 +41,8 @@ def main():
         settings = json.loads((directory / "deadlock.json").read_text())
         assert Path(settings["work"]) == directory / "mod work"
 
+        subprocess.run([str(app), "dllbuild", "check"], cwd=directory, check=True, timeout=300)
+
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]

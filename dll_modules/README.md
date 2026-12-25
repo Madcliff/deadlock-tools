@@ -1,8 +1,8 @@
 # Custom ship modules
 
 These C# sources can be merged into a candidate `Assembly-CSharp.dll` with
-`scripts/build_custom_modules.sh`. Pass the configured game's `Managed`
-directory, source DLL, and candidate output path. The script does not install
+`python -m deadlock_tools dllbuild modules`. Pass the configured game's `Managed`
+directory, source DLL, and candidate output path. It does not install
 the DLL or edit bundles. Build against the same game version that will load
 the candidate; do not ship the standalone compiled assembly, since Unity
 resolves these MonoBehaviours from `Assembly-CSharp.dll`.
@@ -144,7 +144,7 @@ and writes only the requested candidate output.
   `<PrivateImplementationDetails>` data, which `merge_custom_modules.cs` does not copy. The merged DLL then needs
   the temporary `CustomModules` assembly and throws "Could not load file or assembly 'CustomModules'" in game.
   Allocate the array and assign the elements; the merge refuses a DLL that still references `CustomModules`.
-- **Only library calls the game's runtime has.** `build_custom_modules.sh` compiles with `-nostdlib` against the
+- **Only library calls the game's runtime has.** `dllbuild` compiles with `-nostdlib` against the
   game's `Managed/mscorlib.dll`, `System.dll` and `System.Core.dll`, so a call that would be missing in game is a
   build error. Before 0.6.1, `string.Split(char, StringSplitOptions)` compiled and threw `MissingMethodException`
   in game.

@@ -1106,7 +1106,7 @@ def cli(a):
         os.makedirs(enum_dll, exist_ok=True)
         member = stypes.enum_name(prefab_name)
         target = os.path.join(enum_dll, os.path.basename(a.dll))
-        result = stypes.add(managed, enum_source, target + ".tmp", {type_id: member}, config_stage(a), squadron=True)
+        result = stypes.add(managed, enum_source, target + ".tmp", {type_id: member}, squadron=True)
         if result.returncode or not os.path.isfile(target + ".tmp"):
             raise SystemExit("could not add the squadron enum member; nothing was written:\n" + (result.stdout + result.stderr)[-4000:])
         os.replace(target + ".tmp", target)
@@ -1177,7 +1177,7 @@ def _cli_write_fighters(a, managed, bundles, enum, log):
     if enum:
         os.makedirs(dll_dir, exist_ok=True)
         target = os.path.join(dll_dir, os.path.basename(a.dll))
-        result = stypes.add(managed, _cli_dll_source(a), target + ".tmp", enum, config_stage(a))
+        result = stypes.add(managed, _cli_dll_source(a), target + ".tmp", enum)
         if result.returncode or not os.path.isfile(target + ".tmp"):
             raise SystemExit("could not add the fighter ShipType enum member:\n" + (result.stdout + result.stderr)[-4000:])
         os.replace(target + ".tmp", target)
@@ -1192,13 +1192,8 @@ def stealth_dll_note(dll):
         has = False
     return ("stealth: %s has the Tech Bay fallback" % os.path.basename(dll) if has else
             "NOTE: squadron stealth needs the custom-module DLL with CustomStealthFallback; %s does not have it yet. "
-            "Rebuild it (Save ship on a ship with custom modules, or scripts/build_custom_modules.sh) before playing."
+            "Rebuild it (Save ship on a ship with custom modules, or run dllbuild modules) before playing."
             % dll)
-
-
-def config_stage(a):
-    from deadlock_tools import config
-    return config.work_dir("stage")
 
 
 # ---- squadron munitions (level data only; no prefab change) ----

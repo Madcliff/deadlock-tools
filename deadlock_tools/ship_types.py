@@ -10,6 +10,7 @@ import os
 import subprocess
 
 from deadlock_tools import config
+from deadlock_tools import dll_build
 from deadlock_tools import shipdb as sd
 
 ANCHOR = ("ColonialBattlestarMercury", 29)   # a vanilla member that identifies the obfuscated enum
@@ -17,7 +18,6 @@ ANCHOR = ("ColonialBattlestarMercury", 29)   # a vanilla member that identifies 
 # Enum.GetValues, so copied squadron types get members too
 SQUADRON_ANCHOR = ("ColonialRaptorSquadron", 2)
 MUNITION_ANCHOR = ("ColonialRaptorTorpedo", 12)       # the munition enum (MissileDataTable ids), iterated the same way
-SCRIPTS = ("scripts/add_ship_type_enum.sh", "scripts/add_ship_type_enum.cs")
 
 
 def members(dll, schema=None, squadron=False, munition=False):
@@ -73,26 +73,12 @@ def missing(current, previous=None, level_ids=(), prefix="CustomShip"):
     return dict(sorted(wanted.items()))
 
 
-def script_root(stage_dir):
-    """Folder holding scripts/add_ship_type_enum.*; extracted from the .pyz when needed."""
-    if not config.ZIPAPP:
-        return config.PROJECT_DIR
-    from zipfile import ZipFile
-    root = os.path.join(stage_dir, "ship-enum-builder")
-    with ZipFile(config.ZIPAPP) as archive:
-        for name in SCRIPTS:
-            archive.extract(name, root)
-    return root
-
-
-def add(managed, source, output, wanted, stage_dir, timeout=600, squadron=False, munition=False):
+def add(managed, source, output, wanted, timeout=600, squadron=False, munition=False):
     """Write `output` = `source` plus the {id: name} enum members in `wanted` (squadron=True / munition=True: that
     enum instead of ShipType)."""
-    root = script_root(stage_dir)
-    script = os.path.join(root, "scripts", "add_ship_type_enum.sh")
     specs = (["--munition"] if munition else ["--squadron"] if squadron else []) + ["%d=%s" % item for item in sorted(wanted.items())]
-    return subprocess.run(["bash", script, managed, source, output] + specs,
-                          capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(dll_build.command("enum", *map(os.path.abspath, (managed, source, output)), *specs),
+                          capture_output=True, text=True, timeout=timeout, cwd=config.PROJECT_DIR)
 
 
 def level_squadron_ids(dll, level_paths, schema=None):
