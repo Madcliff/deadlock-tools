@@ -88,7 +88,7 @@ Run any tool with `-h` for its full help. After `pip install -e .`, `deadlock <t
 - **Edits stack.** Tools start from the matching file in `work/` if there is one, so separate runs add up;
   `--fresh` starts again from the configured source. `weapons` starts from the selected bundle each time. Include all desired prefab options when rebuilding from the same source.
 
-The configured work folder is the single continuing edit location. Merge its `BSG_Data/` tree into the game installation when ready. The settings let you choose level data, ship bundles, the DLL, and work folder independently. See [Editing and installing a mod](docs/workflows.md).
+The configured work folder is the single continuing edit location. When ready, press **Install to game** or run `python -m deadlock_tools install`; both can be undone. The settings let you choose level data, ship bundles, the DLL, and work folder independently. See [Editing and installing a mod](docs/workflows.md).
 
 The UI asset command uses UnityPy. Install the optional support with `python -m pip install '.[ui-assets]'`; the Windows standalone build and the combined editor (`deadlock.pyz`, which always bundles all its dependencies) include it. Run `python -m deadlock_tools ui fix-overflows` to stage commander skills scrolling, construction, research, battle, deployment, and ship-card layout corrections in `work/BSG_Data/`.
 

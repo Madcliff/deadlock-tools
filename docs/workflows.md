@@ -108,6 +108,17 @@ In a terminal, `missions`, `campaigns`, `commanders` and `mod` keep the same bac
 
 ## Install, verify, and roll back
 
+Press **Install to game** on the Missions, Campaigns or Mods tab, or run `python -m deadlock_tools install`:
+
+- It copies every file of the work folder's `BSG_Data/` that differs into the game. It can't install one mission alone: missions, campaigns and ships share the same table files, and those need the matching DLL.
+- It refuses while the game is running, checks every copy, and puts everything back if a step fails.
+- The replaced files go to an `install-…` folder in the backups folder. **Undo last install** (`install --undo`) puts them back and removes the files that were new. Undo again for the install before.
+- Undo stops without changing anything when something else has changed an installed file since, such as a game update or a copy by hand.
+- The game folder is the one that holds your level data folder. Set another with **Game folder** on the Settings tab.
+- When the editor reads its originals from that same game, "start from the originals" gives you the installed files until you undo.
+
+By hand:
+
 1. Close the game and back up the destination files and your save.
 2. Copy the files for the mod using the mapping below. Keep the game's relative layout and filenames.
 

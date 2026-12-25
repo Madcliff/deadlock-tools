@@ -174,7 +174,7 @@ Endpoint: `/api/armaments`.
 
 ## Settings
 
-Level-data folder, ship-bundle folder, DLL file and work folder: **Save and load**. Endpoint: `/api/config`. Saved in
+Level-data folder, ship-bundle folder, DLL file, work folder, backups folder and game folder: **Save and load**. Endpoint: `/api/config`. Saved in
 `deadlock.json`.
 
 **Application** card:
@@ -213,6 +213,16 @@ Enable **Campaign ship refit** on the DLL page and set the **Refit pairs** (**Ad
 **Ship prefab stats** exposes base Marine strength, Allow boarding, Can repair, DRADIS range,
 maximum turn rate and munition cooldown when those fields are present on the selected ship.
 Advanced prefab fields and subsystem panels expose the other supported serialized settings.
+
+## Install to game
+
+A card on the Missions, Campaigns and Mods tabs.
+
+| Control | Endpoint and CLI |
+|---|---|
+| Game folder, files to install, last install | `/api/install` → `install --check` |
+| **Install to game** (asks first) | `/api/install/run` → `install` |
+| **Undo last install** (asks first) | `/api/install/undo` → `install --undo` |
 
 ## Mods
 

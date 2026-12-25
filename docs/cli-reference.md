@@ -16,6 +16,16 @@ python -m deadlock_tools gui --no-browser
 - Bundle edits read the selected path or bundle name. Keep related prefab edits in a single invocation when rebuilding from the same source.
 - Relative paths supplied on the command line are resolved from your working directory. Relative settings-file paths resolve from the project directory or the directory containing the single-file build.
 
+### Install to game
+
+| Command | Effect |
+|---|---|
+| `install --check [--json]` | List the work folder's files that are new or different in the game. |
+| `install` | Copy them into the game and keep what they replace. All or nothing. |
+| `install --undo` | Put back what the last install replaced. Repeat for the one before. |
+
+The game folder is `--game PATH`, else `game` in `deadlock.json` (`config --game PATH`), else the game that holds `levels`. It must contain `BSG.exe` and `BSG_Data`. See [Install, verify, and roll back](workflows.md#install-verify-and-roll-back).
+
 On Linux, `gui --install-launcher` adds Deadlock Tools to the application menu and writes a clickable
 `Deadlock Tools.desktop` beside the `.pyz`. `gui --reuse` opens the editor that is already running from the same build,
 or starts one. Running `deadlock.pyz` without arguments and without a terminal does the same as `gui --reuse`.

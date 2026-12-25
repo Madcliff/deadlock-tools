@@ -33,6 +33,7 @@ if __package__ in (None, ""): sys.path.insert(0, os.path.dirname(os.path.dirname
 from deadlock_tools import config
 from deadlock_tools import commander_editor as cmod
 from deadlock_tools import commander_tree as ctree
+from deadlock_tools import game_install
 from deadlock_tools import launcher
 from deadlock_tools import localisation as loc
 from deadlock_tools import shipdb as sd
@@ -2268,8 +2269,8 @@ class Project:
         r, files, _backup = self.run_staged(("dll", "levels") if "--repair-bay-shortcuts" in cmd else ("dll",), cmd, 300, "dll-revert")
         return {"ok": r.returncode == 0, "output": self.tool_output(r), "dst": dst, "files": files}
 
-PATH_KEYS = ("levels", "dll", "bundles", "work", "backups")
-STATE = {"cfg": {"levels": "", "dll": "", "bundles": "", "work": config.resolve(config.DEFAULTS["work"]), "backups": ""}, "P": None, "error": ""}
+PATH_KEYS = ("levels", "dll", "bundles", "work", "backups", "game")
+STATE = {"cfg": {"levels": "", "dll": "", "bundles": "", "work": config.resolve(config.DEFAULTS["work"]), "backups": "", "game": ""}, "P": None, "error": ""}
 
 
 def _need(v, k, what):
@@ -2417,6 +2418,7 @@ def configure(cfg, save=True):
         raise ValueError("the level data folder cannot be the work folder's BSG_Data tree; choose the game's default level-data folder")
     try: config.backups_root(cfg["work"], cfg["backups"] or None)
     except SystemExit as e: raise ValueError(str(e))
+    if cfg["game"]: game_install.data_folder(cfg["game"])
     try: P = Project(cfg["levels"], cfg["dll"], cfg["work"], cfg["bundles"] or None, cfg["backups"] or None)
     except BaseException as e: raise ValueError(str(e) or "could not read the level data")
     STATE.update(cfg=cfg, P=P, error="")
@@ -2430,6 +2432,35 @@ def config_info():
     return {**c, "backups_effective": P.backups if P else "", "ready": P is not None, "error": STATE["error"], "tables": len(P.table_files) if P else 0,
             "bundle_files": P.bundle_files() if P else [], "base_bundle_files": P.base_bundle_files() if P else [], "bundle_dir": P.bundles if P else c["bundles"],
             "home": os.path.expanduser("~"), "can_install_launcher": launcher.supported()}
+
+
+def game_installer(expected=None):
+    """the Installer of the configured game folder; expected: the folder the page showed when the person confirmed"""
+    cfg, P = STATE["cfg"], STATE["P"]
+    game, why = game_install.find_game(cfg["game"], cfg["levels"])
+    if not game: raise ValueError(why)
+    if expected is not None and expected != game: raise ValueError("the game folder changed; reload the page")
+    return game_install.Installer(P.work, game, P.backups)
+
+
+def install_status():
+    cfg = STATE["cfg"]
+    game, why = game_install.find_game(cfg["game"], cfg["levels"])
+    if not game: return {"game": "", "why": why, "files": [], "same": 0, "last": None, "running": False}
+    with STATE["P"].lock:
+        return {**game_installer().status(), "sameFolder": config.same_file(game, cfg["levels"])}
+
+
+def install_run(body):
+    with STATE["P"].lock:                                             # no save may write the work folder meanwhile
+        files, folder = game_installer(body.get("game", "")).install()
+    return {"files": files, "backup": folder}
+
+
+def install_undo(body):
+    with STATE["P"].lock:
+        files, when = game_installer(body.get("game", "")).undo()
+    return {"files": files, "time": when}
 
 
 def browse(path, files):
@@ -2544,6 +2575,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/campaigns": return self.send(P.campaigns(body))
             if self.path == "/api/campaigns/save": return self.send(P.save_campaign(body))
             if self.path == "/api/campaigns/delete": return self.send(P.delete_campaign(body))
+            if self.path == "/api/install": return self.send(install_status())
+            if self.path == "/api/install/run": return self.send(install_run(body))
+            if self.path == "/api/install/undo": return self.send(install_undo(body))
             if self.path == "/api/allocations/save": return self.send(P.save_allocations(body))
             if self.path == "/api/bays": return self.send(P.bays(body["path"]))
             if self.path == "/api/bays/realign":
@@ -3997,7 +4031,7 @@ function loadBundleTools(bundle,bundleOptions,initialFile=''){
    const folder=await pickPath({files:false,start:state.info.bundle_dir||state.info.home,title:'Choose the default ship-bundle folder'});
    if(!folder)return;
    try{
-     state.info=await api('/api/config',{levels:state.info.levels,dll:state.info.dll,bundles:folder,work:state.info.work});
+     state.info=await api('/api/config',{levels:state.info.levels,dll:state.info.dll,bundles:folder,work:state.info.work,backups:state.info.backups,game:state.info.game});
      bundleForm=undefined;
      sel.replaceChildren(el('option',{value:''},state.info.bundle_files.length?'Choose a bundle from this folder':'No bundles found in this folder'),...state.info.bundle_files.map(name=>el('option',{value:name},name)));
      for(const dest of ['defender_donor','celestra_donor','hydra_donor','gorgon_donor','medusa_donor','stealth']){
@@ -4477,9 +4511,9 @@ function loadMods(){
     exportStatus.textContent='Exported '+result.files+' file(s) to '+result.archive;
    },exportStatus),exportStatus),
   el('div',{class:'card'},el('h3',{},'Import mod'),
-   el('p',{class:'hint'},'Preview can merge compatible ship stat edits from the same baseline. Conflicts block staging. Game files are installed separately.'),
+   el('p',{class:'hint'},'Preview can merge compatible ship stat edits from the same baseline. Conflicts block staging. To put the result into the game, use Install to game.'),
    field('Package',el('div',{class:'row'},source,browse(source,true,'Choose a .deadlockmod package'))),
-   el('div',{class:'row'},preview,stage),importStatus,previewList));
+   el('div',{class:'row'},preview,stage),importStatus,previewList),installCard());
 }
 async function loadDll(){const box=$('#tab-dll');if(!state.info.ready){box.replaceChildren(el('div',{class:'card'},el('p',{},'Set the paths in the Settings tab first.')));return}const fld=(id,l,h)=>el('label',{class:'f'},l,el('input',{type:'number',id,step:'any'}),el('span',{class:'orig'},h));
  if(!box.dataset.ok){box.dataset.ok=1;box.replaceChildren(el('div',{class:'card'},el('h3',{},'Current DLL'),el('p',{class:'hint'},'Built-in patch status is reported for the selected DLL. Use the controls below for settings you can change.'),el('pre',{id:'dchk'},'checking...')),
@@ -4830,6 +4864,7 @@ function loadSettings(){const box=$('#tab-settings'),I=state.info;
   row('s_bundles','Default ship-bundle folder','Choose the game’s StreamingAssets folder or another folder of ship bundles. Same-named files in the work copy take priority.',I.bundles,false),
   row('s_dll','Default game DLL file','Choose Assembly-CSharp.dll wherever it is installed. Edited DLL copies go into the work tree under BSG_Data/Managed/.',I.dll,true),
   row('s_backups','Backups folder','Copies of files the editor replaces. Leave empty for a work-backups folder beside the work folder. It must be outside the work folder, which is merged into the game.',I.backups,false),
+  row('s_game','Game folder','Where Install to game puts your files: the folder that holds BSG.exe. Leave empty if the level data folder above is the game’s own.',I.game,false),
   row('s_work','Work folder','Keeps your edits in a merge-ready tree: BSG_Data/ level files, StreamingAssets/ ship bundles, and Managed/Assembly-CSharp.dll. Decrypted scratch files stay in a hidden tool folder.',I.work,false),
   el('div',{class:'row'},el('button',{class:'pri',id:'s_save',onclick:saveSettings},'Save and load'),el('span',{id:'s_msg',class:I.error?'msg-bad':'hint'},I.error||'')),
   el('div',{class:'card'},el('h3',{},'Application'),
@@ -4846,7 +4881,7 @@ async function quitEditor(){const m=$('#s_app_msg');
  try{await api('/api/quit',{});document.body.replaceChildren(el('p',{style:'padding:40px'},'The editor has stopped. You can close this tab.'))}
  catch(e){m.className='msg-bad';m.textContent=e.message}}
 async function saveSettings(){const m=$('#s_msg');$('#s_save').disabled=true;m.className='hint';m.textContent='loading the level data (about 15 seconds)...';
- try{state.info=await api('/api/config',{levels:$('#s_levels').value,dll:$('#s_dll').value,bundles:$('#s_bundles').value,work:$('#s_work').value,backups:$('#s_backups').value});bundleForm=undefined;localisationEditor=undefined;delete $('#tab-armaments').dataset.ready;
+ try{state.info=await api('/api/config',{levels:$('#s_levels').value,dll:$('#s_dll').value,bundles:$('#s_bundles').value,work:$('#s_work').value,backups:$('#s_backups').value,game:$('#s_game').value});bundleForm=undefined;localisationEditor=undefined;delete $('#tab-armaments').dataset.ready;
   shipRequest++;activeBundle=undefined;openedBundles.clear();state.pending={};state.cur=null;state.data=null;$('#view').replaceChildren(el('p',{class:'hint'},'Pick a ship on the left.'));
   for(const t of ['dll','tools'])delete $('#tab-'+t).dataset.ok;await loadShips();updPend();m.className='msg-ok';m.textContent='loaded '+state.info.tables+' level file(s) with the ship table.';showTab('ships')}
  catch(e){m.className='msg-bad';m.textContent=e.message}$('#s_save').disabled=false}
@@ -5248,6 +5283,25 @@ async function loadFleets(message,open){
   el('div',{class:'card'},el('h3',{},'Campaign fleet sets'),el('p',{class:'hint'},'When the campaign needs an enemy fleet, it takes the sets the story has reached whose fleet points are within your largest fleet, keeps the ones with the highest points (then the latest mission), and picks one of their fleets at random. Sets can be added but not removed, because saved campaigns refer to them by position.'),setsBox),
   el('div',{class:'card'},el('h3',{},'Fleets by difficulty'),el('p',{class:'hint'},'Campaign only. The multiplier is applied to your largest fleet’s points before a set is chosen.'),diffBox));
 }
+/* "Install to game" card: on the Missions, Campaigns and Mods tabs */
+function installCard(){
+ const box=el('div',{class:'card'}),msg=el('span',{class:'hint'}),names=f=>f.map(x=>x.name+(x.state==='new'?' (new)':'')).join(', ');
+ const fill=async()=>{
+  let r;try{r=await api('/api/install',{})}catch(e){box.replaceChildren(el('h3',{},'Install to game'),el('p',{class:'msg-bad'},e.message));return}
+  const run=(path,done)=>async()=>{install.disabled=undo.disabled=true;msg.className='hint';msg.textContent='Working…';
+   try{const o=await api(path,{game:r.game});await fill();msg.className='msg-ok';msg.textContent=done(o)}catch(e){await fill();msg.className='msg-bad';msg.textContent=e.message}};
+  const install=el('button',{class:'pri',disabled:!r.game||r.running||!r.files.length,onclick:()=>{if(confirm('Install '+r.files.length+(r.files.length===1?' file':' files')+' into '+r.game+'? The files it replaces are kept, so you can undo it.'))run('/api/install/run',o=>'Installed '+o.files.length+(o.files.length===1?' file.':' files.')+' Start the game to try it.')()}},'Install to game');
+  const undo=el('button',{class:'sec',disabled:!r.last||r.running,onclick:()=>{if(confirm('Undo the install of '+r.last.time+'? Saved games that use your campaigns, missions or ships may stop working.'))run('/api/install/undo',o=>'The game is back to how it was before the install of '+o.time+'.')()}},'Undo last install');
+  box.replaceChildren(el('h3',{},'Install to game'),
+   el('p',{class:'hint'},'Copies everything you have saved in this editor into the game: missions, campaigns, ships and the rest, because they share files. Save your changes first.'),
+   r.game?el('p',{class:'hint'},'Game: '+r.game):el('p',{class:'msg-bad'},r.why+' You can set it on the Settings tab.'),
+   !r.game?'':r.running?el('div',{class:'row'},el('span',{class:'msg-bad'},'The game is running. Close it first.'),el('button',{class:'sec',onclick:fill},'Check again')):
+    r.files.length?el('details',{},el('summary',{},r.files.length+(r.files.length===1?' file':' files')+' to install'),el('p',{class:'hint'},names(r.files))):el('p',{class:'hint'},r.same?'The game has everything you saved.':'Nothing has been saved yet.'),
+   el('div',{class:'row'},install,undo,el('span',{class:'hint'},r.last?'Last install: '+r.last.time:''),msg),
+   r.sameFolder?el('p',{class:'hint'},'This is also the folder the editor reads the originals from. After an install, “start from the originals” gives you the installed files until you undo it.'):'');
+ };
+ box.append(el('h3',{},'Install to game'),el('p',{class:'hint'},'Comparing with the game…'));fill();return box;
+}
 async function loadMissions(message,open){
  const box=$('#tab-missions');box.replaceChildren(el('p',{class:'hint'},'Loading missions…'));
  const fresh=()=>$('#fresh').checked;
@@ -5326,7 +5380,7 @@ async function loadMissions(message,open){
   draw();
  }
  search.oninput=camp.onchange=drawList;drawList();
- box.replaceChildren(el('p',{class:'hint'},'The story missions of every campaign: who you fight, where the mission is on the map, and what it pays. A battle already saved keeps its ships.'),el('div',{class:'row'},camp,search,status),el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor));
+ box.replaceChildren(el('p',{class:'hint'},'The story missions of every campaign: who you fight, where the mission is on the map, and what it pays. A battle already saved keeps its ships.'),installCard(),el('div',{class:'row'},camp,search,status),el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor));
  if(chosen)await show(chosen);else editor.replaceChildren(el('div',{class:'card'},el('p',{class:'hint'},'Choose a mission on the left.')));
 }
 async function loadCampaigns(message,open){
@@ -5403,7 +5457,7 @@ async function loadCampaigns(message,open){
   drawMissions();drawFleets();
  }
  drawList();
- box.replaceChildren(el('p',{class:'hint'},'Make a campaign of your own. It appears in the game’s New Campaign menu next to the originals, which stay as they are.'),el('div',{class:'row'},status),el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor));
+ box.replaceChildren(el('p',{class:'hint'},'Make a campaign of your own. It appears in the game’s New Campaign menu next to the originals, which stay as they are.'),installCard(),el('div',{class:'row'},status),el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor));
  const found=data.campaigns.find(c=>c.type===open);
  if(found){const text=status.textContent;show(found);status.textContent=text}else editor.replaceChildren(el('div',{class:'card'},el('p',{class:'hint'},'Choose a campaign, or make a new one.')));
 }
