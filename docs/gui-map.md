@@ -21,7 +21,7 @@ that changed in one go:
 | Bundle options (slots, systems, custom modules, abilities, output) | same bundle | `/api/bundle/run` → `weapons --<option>` |
 | Weapon layout (Weapon layout view) | same bundle | `/api/bundle/run` → `weapons --mount-layout` |
 | Launch bays, munition launchers, slot removals (Weapon layout view) | same bundle; level slot counts as level edits | `/api/bundle/run` → `weapons --bay-layout` |
-| Custom-module DLL, repair-shortcut assets | `work/BSG_Data/Managed/`, `level3`, `resources.assets` | `/api/editor/update` → `dll patch` + module build |
+| Custom-module DLL, repair-shortcut assets | `work/BSG_Data/Managed/`, `level3`, `resources.assets` | `/api/editor/update` → `dll patch` + `dllbuild modules` / `levels` / `enum` |
 | Campaign fleet icon card: icon table, *Use the icon of*, *Create missing entries*, battle bundle name | `level5`, `level85` (FleetModelFactory); ProjectionFactory scenes with that table | read: `/api/fleeticons?factory=` (same data as `shipdb fleeticons --factory F --json`); save: `/api/tools/run fleeticon` → `shipdb fleeticon SHIP SOURCE --factory F [--add-missing] [--bundle-name B]` |
 
 The bundle is written once per save. Prerequisites such as turnaround-repair shortcuts are checked first. Under

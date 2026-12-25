@@ -6,9 +6,9 @@ where the MonoScripts are), and the optional UnityPy asset support on the path. 
 
     python -m unittest tests.test_squadron_types -v
 """
-import json, os, shutil, tempfile, types, unittest
+import json, os, tempfile, types, unittest
 
-from deadlock_tools import shipdb as sd, squadrons as sq, squadron_table as st
+from deadlock_tools import dll_build, shipdb as sd, squadrons as sq, squadron_table as st
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INPUTS_FILE = os.path.join(HERE, "regression_inputs.json")
@@ -293,12 +293,12 @@ class SquadronTypes(unittest.TestCase):
         again, bundles2, enum2, _log = T.munitions_with_fighter(S, P, levels, "RaptorMk2", [12, 20, 0], lambda n: b"")
         self.assertEqual((bundles2, enum2), ({}, {}))                          # its own fighter now: no second copy
 
-    @unittest.skipIf(not shutil.which("mcs") or not shutil.which("mono"), "needs mono and mcs")
+    @unittest.skipUnless(dll_build.available(), "needs the DLL build tools")
     def test_squadron_enum_member(self):
         from deadlock_tools import ship_types as stypes
         with tempfile.TemporaryDirectory() as tmp:
             out = os.path.join(tmp, "Assembly-CSharp.dll")
-            r = stypes.add(INPUTS["managed"], INPUTS["dll"], out, {115: "ColonialRaptorMk2Squadron"}, tmp, squadron=True)
+            r = stypes.add(INPUTS["managed"], INPUTS["dll"], out, {115: "ColonialRaptorMk2Squadron"}, squadron=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertEqual(stypes.members(out, squadron=True)[115], "ColonialRaptorMk2Squadron")
             self.assertEqual(stypes.members(out), stypes.members(INPUTS["dll"]))  # ShipType untouched

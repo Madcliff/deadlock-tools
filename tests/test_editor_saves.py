@@ -3,7 +3,7 @@ backups and squadron tables, backups of the other saves, damaged commander setti
 
 Needs tests/regression_inputs.json ("levels", "dll", "managed", "game_data", "mercury_enc" = vanilla copies). The key file
 test also needs UnityPy."""
-import json, os, shutil, subprocess, tempfile, unittest
+import json, os, shutil, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 from deadlock_tools import editor
@@ -16,6 +16,11 @@ try:
     import UnityPy
 except ImportError:
     UnityPy = None
+
+
+NO_TOOLS = ("import sys; from unittest import mock; from deadlock_tools import dll_build\n"
+            "with mock.patch.object(dll_build, 'tools_folder', return_value=None), mock.patch('shutil.which', return_value=None):\n"
+            "    sys.exit(dll_build.main())")
 
 
 def read(path):
@@ -48,7 +53,7 @@ class EditorSaves(unittest.TestCase):
         before = {path: read(path) for path in (dll, preview)}
 
         def build(cmd, timeout):                              # stands in for the Mono build
-            if cmd[0] == "bash": shutil.copyfile(cmd[-2], cmd[-1])
+            if "dllbuild" in cmd: shutil.copyfile(cmd[-2], cmd[-1])
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         real, seen = os.replace, []
@@ -57,7 +62,7 @@ class EditorSaves(unittest.TestCase):
             if target == preview: seen.append(read(dll)); raise OSError("disk full")
             return real(source, target)
 
-        with mock.patch.object(editor, "run_cmd", build), mock.patch("shutil.which", return_value="tool"), \
+        with mock.patch.object(editor, "run_cmd", build), \
                 mock.patch.object(editor.Project, "_commander_dll_candidate", return_value=None), \
                 mock.patch.object(editor.Project, "keep_ship_types", return_value=""), \
                 mock.patch.object(editor.os, "replace", replace):
@@ -68,8 +73,8 @@ class EditorSaves(unittest.TestCase):
     @unittest.skipUnless(INPUTS.get("mercury_enc"), "needs mercury_enc")
     def test_missing_build_tools_are_named(self):
         project, bundle = self.project(INPUTS["levels"]), self.custom_bundle()
-        with mock.patch("shutil.which", return_value=None):
-            with self.assertRaisesRegex(ValueError, "bash and mcs and mono are not installed"): project.editor_update(bundle)
+        with mock.patch.object(editor.dll_build, "command", return_value=[sys.executable, "-c", NO_TOOLS, "modules", "a", "b", "c"]):
+            with self.assertRaisesRegex(RuntimeError, "run  python scripts/build_dll_tools.py"): project.editor_update(bundle)
 
     @unittest.skipUnless(UnityPy and INPUTS.get("game_data"), "needs UnityPy and game_data")
     def test_repair_shortcut_key_files_reach_the_work_tree(self):

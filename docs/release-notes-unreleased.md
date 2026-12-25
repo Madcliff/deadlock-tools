@@ -1,5 +1,14 @@
 # Unreleased changes
 
+## Nothing else to install
+
+- **Custom ship modules now build with only the download.** The Linux and Windows downloads and `deadlock.pyz` include the
+  C# compiler and everything else the build needs. You no longer need bash, Mono or Mono.Cecil.
+- **Windows can now build custom ship modules, commander abilities and copied ships, squadrons and munitions.** Before,
+  these saves failed there.
+- The Linux download is about 8 MB larger. It needs glibc 2.29 or newer; the 2.28 stated before was too low for some
+  UI edits.
+
 ## Install to game
 
 - New **Install to game** button on the Missions, Campaigns and Mods tabs, and a matching `install` command. It copies everything you saved into the game, so you no longer copy files by hand.

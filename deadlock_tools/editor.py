@@ -31,6 +31,7 @@ from urllib.parse import urlparse, parse_qs
 
 if __package__ in (None, ""): sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from deadlock_tools import config
+from deadlock_tools import dll_build
 from deadlock_tools import commander_editor as cmod
 from deadlock_tools import commander_tree as ctree
 from deadlock_tools import game_install
@@ -392,17 +393,8 @@ class Project:
                                 if os.path.isfile(os.path.join(p, "UnityEngine.CoreModule.dll"))), None)
                 if not managed:
                     raise ValueError("Could not find the game's Managed folder needed to register the new ship type.")
-                build_root = config.PROJECT_DIR
-                if config.ZIPAPP:
-                    from zipfile import ZipFile
-                    build_root = os.path.join(staged, "ship-enum-builder")
-                    with ZipFile(config.ZIPAPP) as archive:
-                        for name in ("scripts/add_ship_type_enum.sh", "scripts/add_ship_type_enum.cs"):
-                            archive.extract(name, build_root)
                 enum_candidate = os.path.join(staged, "Assembly-CSharp.ship-enum.dll")
-                enum_script = os.path.join(build_root, "scripts", "add_ship_type_enum.sh")
-                enum_result = run_cmd(["bash", enum_script, managed, enum_source, enum_candidate,
-                                       str(next_id), "CustomShip%d" % next_id], 600)
+                enum_result = stypes.add(managed, enum_source, enum_candidate, {next_id: "CustomShip%d" % next_id})
                 if enum_result.returncode or not os.path.isfile(enum_candidate):
                     raise RuntimeError("could not register the new ship type in the DLL; no files were saved:\n" +
                                        (enum_result.stdout + enum_result.stderr)[-8000:])
@@ -475,34 +467,22 @@ class Project:
         managed = next((path for path in candidates if os.path.isfile(os.path.join(path, "UnityEngine.CoreModule.dll"))), None)
         if not managed:
             raise ValueError("Could not find the game's Managed folder needed to build commander tree DLL support.")
-        build_root = config.PROJECT_DIR
-        if config.ZIPAPP:
-            from zipfile import ZipFile
-            build_root = os.path.join(transaction_dir, "builder")
-            with ZipFile(config.ZIPAPP) as archive:
-                for name in ("scripts/build_commander_modifiers.sh", "scripts/build_commander_ability_levels.sh",
-                             "scripts/merge_custom_modules.cs", "dll_modules/CustomCommanderStatModifiers.cs",
-                             "dll_modules/CustomCommanderAbilityLevels.cs"):
-                    archive.extract(name, build_root)
         current = source
         if has_custom and (b"GrantTurnTylium" not in source_bytes or b"ApplyCrossTraining" not in source_bytes
                            or b"MitigatePosturePenalty" not in source_bytes or b"ExtendJumpRange" not in source_bytes):
             output = os.path.join(transaction_dir, "Assembly-CSharp.commander-stat.dll")
-            script = os.path.join(build_root, "scripts", "build_commander_modifiers.sh")
-            result = run_cmd(["bash", script, managed, current, output], 600)
+            result = run_cmd(dll_build.command("stats", managed, current, output), 600)
             if result.returncode or not os.path.isfile(output):
                 raise RuntimeError("could not build commander stat effects; no level changes were saved:\n" + (result.stdout + result.stderr)[-10000:])
             current = output
         existing_levels = b"CustomCommanderAbilityLevels" in source_bytes
         if unlock_ranks or tree_rows or needs_level_lookup or existing_levels or tree_logic:
-            template_path = os.path.join(build_root, "dll_modules", "CustomCommanderAbilityLevels.cs")
-            template = open(template_path, encoding="utf-8").read()
+            template = dll_build.read_source("dll_modules/CustomCommanderAbilityLevels.cs")
             generated = os.path.join(transaction_dir, "CommanderAbilityRanks.Generated.cs")
             with open(generated, "w", encoding="utf-8") as stream:
                 stream.write(ctree.render_source(template, unlock_ranks, tree_rows, rules, choice))
             output = os.path.join(transaction_dir, "Assembly-CSharp.commander.dll")
-            script = os.path.join(build_root, "scripts", "build_commander_ability_levels.sh")
-            result = run_cmd(["bash", script, managed, current, output, generated], 600)
+            result = run_cmd(dll_build.command("levels", managed, current, output, generated), 600)
             if result.returncode or not os.path.isfile(output):
                 raise RuntimeError("could not build commander ability unlock ranks; no level changes were saved:\n" + (result.stdout + result.stderr)[-10000:])
             current = output
@@ -748,7 +728,7 @@ class Project:
         staged = tempfile.mkdtemp(prefix="fighter-enum-", dir=self.stage_root if os.path.isdir(self.stage_root) else None)
         try:
             candidate = os.path.join(staged, "Assembly-CSharp.dll")
-            result = stypes.add(managed, self._work_dll(), candidate, wanted, staged)
+            result = stypes.add(managed, self._work_dll(), candidate, wanted)
             if result.returncode or not os.path.isfile(candidate):
                 raise RuntimeError("could not register the fighter copy in the DLL; nothing was saved:\n" +
                                    (result.stdout + result.stderr)[-8000:])
@@ -819,7 +799,7 @@ class Project:
             try:
                 candidate = os.path.join(staged, "Assembly-CSharp.munition-enum.dll")
                 member = stypes.enum_name(name)
-                result = stypes.add(managed, enum_source, candidate, {munition_id: member}, staged, munition=True)
+                result = stypes.add(managed, enum_source, candidate, {munition_id: member}, munition=True)
                 if result.returncode or not os.path.isfile(candidate):
                     raise RuntimeError("could not register the new munition in the DLL; no files were saved:\n" +
                                        (result.stdout + result.stderr)[-8000:])
@@ -1191,7 +1171,7 @@ class Project:
             try:
                 candidate = os.path.join(staged, "Assembly-CSharp.squadron-enum.dll")
                 member = stypes.enum_name(prefab_name)
-                result = stypes.add(managed, enum_source, candidate, {type_id: member}, staged, squadron=True)
+                result = stypes.add(managed, enum_source, candidate, {type_id: member}, squadron=True)
                 if result.returncode or not os.path.isfile(candidate):
                     raise RuntimeError("could not register the new squadron type in the DLL; no files were saved:\n" +
                                        (result.stdout + result.stderr)[-8000:])
@@ -2021,7 +2001,7 @@ class Project:
             if not managed:
                 raise ValueError("Could not find the game's Managed folder needed to keep custom ship and squadron types.")
             output = dll_path + ".ship-types"
-            result = stypes.add(managed, dll_path, output, wanted, stage_dir, squadron=squadron, munition=munition)
+            result = stypes.add(managed, dll_path, output, wanted, squadron=squadron, munition=munition)
             if result.returncode or not os.path.isfile(output):
                 raise RuntimeError("could not keep custom %s types in the rebuilt DLL:\n" % kind +
                                    (result.stdout + result.stderr)[-8000:])
@@ -2107,12 +2087,6 @@ class Project:
                 return self.dll_patch(patches)
             return {"ok": True, "updated": False, "output": "No custom modules or DLL patches in this bundle."}
 
-        missing = [tool for tool in ("bash", "mcs", "mono") if not shutil.which(tool)]
-        if missing:
-            raise ValueError("This ship needs the custom-module DLL, which cannot be built here because %s %s not installed. "
-                             "Install Mono with its C# compiler and Mono.Cecil 0.11.1 (see the README), then press Save ship again."
-                             % (" and ".join(missing), "is" if len(missing) == 1 else "are"))
-
         levels = self.levels if os.path.isdir(self.levels) else os.path.dirname(self.levels)
         managed_dirs = [os.path.join(levels, "Managed"), os.path.dirname(self.dll)]
         if self.bundles:
@@ -2189,17 +2163,7 @@ class Project:
             patched_base = base_dll
 
         candidate = os.path.join(transaction_root, os.path.basename(self.dll))
-        build_root = config.PROJECT_DIR
-        if config.ZIPAPP:
-            from zipfile import ZipFile
-            build_root = os.path.join(transaction_root, "builder")
-            with ZipFile(config.ZIPAPP) as archive:
-                for name in archive.namelist():
-                    if name in ("scripts/build_custom_modules.sh", "scripts/build_commander_modifiers.sh", "scripts/merge_custom_modules.cs") or (
-                            name.startswith("dll_modules/") and name.endswith(".cs")):
-                        archive.extract(name, build_root)
-        build_script = os.path.join(build_root, "scripts", "build_custom_modules.sh")
-        run = run_cmd(["bash", build_script, managed, patched_base, candidate], 600)
+        run = run_cmd(dll_build.command("modules", managed, patched_base, candidate), 600)
         logs += run.stdout + run.stderr
         if run.returncode or not os.path.isfile(candidate):
             raise RuntimeError("custom-module DLL build failed:\n" + logs[-16000:])

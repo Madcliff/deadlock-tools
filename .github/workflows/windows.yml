@@ -13,6 +13,8 @@ on:
       - scripts/windows_entry.py
       - scripts/smoke_windows.py
       - scripts/build_pyz.py
+      - scripts/build_dll_tools.py
+      - scripts/*.cs
       - scripts/build_linux.py
       - scripts/smoke_linux.py
       - dll_modules/**
@@ -26,6 +28,8 @@ on:
       - scripts/windows_entry.py
       - scripts/smoke_windows.py
       - scripts/build_pyz.py
+      - scripts/build_dll_tools.py
+      - scripts/*.cs
       - scripts/build_linux.py
       - scripts/smoke_linux.py
       - dll_modules/**
@@ -47,13 +51,16 @@ jobs:
       - name: Build executable
         run: |
           python -m pip install PyInstaller==6.16.0 ".[ui-assets]"
-          python -m PyInstaller --clean --noconfirm --onefile --name DeadlockTools --paths . --collect-submodules deadlock_tools --collect-all UnityPy --collect-all TypeTreeGeneratorAPI scripts/windows_entry.py
+          python scripts/build_dll_tools.py
+          python -m PyInstaller --clean --noconfirm --onefile --name DeadlockTools --paths . --collect-submodules deadlock_tools --collect-all UnityPy --collect-all TypeTreeGeneratorAPI --add-data "dist/dll-tools;dll-tools" --add-data "dll_modules;dll_modules" scripts/windows_entry.py
       - name: Test bundle compression
         run: python -m unittest tests.test_bundle_compression
       - name: Test executable
         run: python scripts/smoke_windows.py dist/DeadlockTools.exe
       - name: Package Windows download
-        run: Compress-Archive -Path dist/DeadlockTools.exe,LICENSE -DestinationPath dist/DeadlockTools-Windows-x64.zip
+        run: |
+          Copy-Item dist/dll-tools/LICENSES.txt dist/LICENSES-mono.txt
+          Compress-Archive -Path dist/DeadlockTools.exe,LICENSE,dist/LICENSES-mono.txt -DestinationPath dist/DeadlockTools-Windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: DeadlockTools-Windows-x64

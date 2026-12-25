@@ -4,7 +4,7 @@ Needs tests/regression_inputs.json with "dll" and "levels" (vanilla); skipped ot
 """
 import json, os, tempfile, unittest
 
-from deadlock_tools import jamming as J, shipdb as sd
+from deadlock_tools import dll_build, jamming as J, shipdb as sd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 INPUTS_FILE = os.path.join(HERE, "regression_inputs.json")
@@ -53,12 +53,10 @@ if __name__ == "__main__":
 
 
 MANAGED = INPUTS.get("managed")
-CECIL = "/usr/lib/mono/gac/Mono.Cecil/0.11.1.0__0738eb9f132ed756/Mono.Cecil.dll"
-CAN_BUILD = bool(MANAGED and os.path.isdir(MANAGED) and os.path.isfile(CECIL)
-                 and all(__import__("shutil").which(t) for t in ("mcs", "mono")))
+CAN_BUILD = bool(MANAGED and os.path.isdir(MANAGED) and dll_build.available())
 
 
-@unittest.skipIf(not CAN_BUILD, "needs \"managed\" (vanilla Managed folder) in regression_inputs.json, mcs, mono and Mono.Cecil")
+@unittest.skipIf(not CAN_BUILD, "needs \"managed\" (vanilla Managed folder) in regression_inputs.json and the DLL build tools")
 class JammingDllHooks(unittest.TestCase):
     def test_capital_ships_take_jam_orders(self):
         # stock Jam / JamCancel handlers only act on IsProxy ships (squadrons); the merge swaps that check for

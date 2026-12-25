@@ -7,17 +7,17 @@ Everything is also available as a browser GUI. Uses Python and the standard libr
 
 Select a ship to edit its database values and bundle settings on the same page, or use **Load bundle…** to edit a bundle directly without loading a similarly named ship. **Compare with bundle…** shows the editable prefab settings and installed abilities side by side. **Save ship** writes the level record, bundle and weapon layout together. The **Level data ↔ bundle** table flags values the two files must share (hull, armour, slot counts) and fixes them with one click. Every tab and control is listed in [docs/gui-map.md](docs/gui-map.md).
 
-Saving a bundle containing custom modules or turnaround repair actions also rebuilds the matching custom-module DLL and indexed repair shortcut assets into the work tree. The combined update starts from a clean DLL base kept in `work/.deadlock-tools/base/`; it backs up the replaced files to the backups folder (`work-backups/` beside the work folder by default, or the `backups` setting) and stages the DLL and any affected level assets, and does not install them into the game. A configured level-data folder with its matching `Managed/` references is required for this build, and so are bash, Mono with its C# compiler (`mono`, `mcs`) and Mono.Cecil 0.11.1 at `/usr/lib/mono/gac/Mono.Cecil/0.11.1.0__0738eb9f132ed756/`. Without them, the bundle and level data are still saved, but not the DLL.
+Saving a bundle containing custom modules or turnaround repair actions also rebuilds the matching custom-module DLL and indexed repair shortcut assets into the work tree. The combined update starts from a clean DLL base kept in `work/.deadlock-tools/base/`; it backs up the replaced files to the backups folder (`work-backups/` beside the work folder by default, or the `backups` setting) and stages the DLL and any affected level assets, and does not install them into the game. A configured level-data folder with its matching `Managed/` references is required for this build. The tools that build it (a C# compiler, Mono.Cecil and, on Linux, the Mono runtime) are part of the Windows and Linux downloads and `deadlock.pyz`, so nothing needs installing. In a source checkout, run `python scripts/build_dll_tools.py` once (64-bit Windows or Linux); without it, the system's `mono`, `mcs` and Mono.Cecil 0.11 are used.
 
 The editor keeps changes in the configured work folder, mirroring `BSG_Data/`: level files at its root, ship bundles in `StreamingAssets/`, and the edited DLL in `Managed/`. A matching work copy takes priority over its configured source. Loading a bundle imports it into this tree.
 
 ## Standalone Windows build
 
-Download `DeadlockTools-Windows-x64.zip` from the [GitHub releases](https://github.com/Madcliff/deadlock-tools/releases). Extract it to a writable folder and double-click `DeadlockTools.exe`. It opens the editor in your default browser and keeps its console open while the editor is running. Settings and staged outputs live beside the executable. For CLI use, run `DeadlockTools.exe --help` from PowerShell.
+Download `DeadlockTools-Windows-x64.zip` from the [GitHub releases](https://github.com/Madcliff/deadlock-tools/releases). Extract it to a writable folder and double-click `DeadlockTools.exe`. It opens the editor in your default browser and keeps its console open while the editor is running. Settings and staged outputs live beside the executable. For CLI use, run `DeadlockTools.exe --help` from PowerShell. Building the custom-module DLL uses the .NET Framework 4 that is part of Windows 10 and 11.
 
 ## Linux build
 
-Download `DeadlockTools-Linux-x64.tar.gz` from the same page (64-bit Intel/AMD, glibc 2.28 or newer). It has its own Python, so nothing needs installing to start the editor:
+Download `DeadlockTools-Linux-x64.tar.gz` from the same page (64-bit Intel/AMD, glibc 2.29 or newer). It has its own Python and DLL build tools, so nothing needs installing:
 
 ```bash
 tar xf DeadlockTools-Linux-x64.tar.gz
@@ -25,7 +25,7 @@ tar xf DeadlockTools-Linux-x64.tar.gz
 ./DeadlockTools/DeadlockTools gui --install-launcher     # once: add it to the application menu
 ```
 
-Settings and staged outputs live in that folder. For CLI use, run `./DeadlockTools/DeadlockTools --help`. Rebuilding the custom-module DLL also needs bash and Mono (see above).
+Settings and staged outputs live in that folder. For CLI use, run `./DeadlockTools/DeadlockTools --help`.
 
 `deadlock.pyz` in the same release is the combined editor alone, for systems with Python installed. Its bundled UnityPy, used for UI layout and shortcut edits, needs Python 3.12 on 64-bit Linux.
 

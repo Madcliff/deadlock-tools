@@ -2,8 +2,10 @@
 dll patch / revert --skirmish-ships, --fleet-caps, --campaign-ships. No game files needed.
 """
 import os, subprocess, sys, tempfile, unittest
+from pathlib import Path
+from unittest import mock
 
-from deadlock_tools import skirmish as SK
+from deadlock_tools import dll_build, skirmish as SK
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 
@@ -70,6 +72,9 @@ class BuildUsesGameFramework(unittest.TestCase):
     def test_compiles_against_game_mscorlib(self):
         # the system Mono's newer mscorlib let string.Split('#') compile to Split(char, StringSplitOptions), which the
         # game's runtime lacks (MissingMethodException broke the skirmish fleet-cap and match-type lists in 0.6.0)
-        script = open(os.path.join(ROOT, "scripts", "build_custom_modules.sh")).read()
-        self.assertIn("-nostdlib", script)
-        self.assertIn('-r:"$managed_dir/mscorlib.dll"', script)
+        tools = dll_build.Tools.__new__(dll_build.Tools); tools.compiler = ["mcs"]
+        with mock.patch.object(tools, "run") as run:
+            tools.compile(Path("Managed"), "out.dll", ["a.cs"], dll_build.FRAMEWORK)
+        command = run.call_args[0][0]
+        self.assertIn("-nostdlib", command)
+        self.assertIn("-r:%s" % Path("Managed", "mscorlib.dll"), command)
