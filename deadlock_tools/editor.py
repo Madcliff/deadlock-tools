@@ -1050,18 +1050,18 @@ class Project:
         return mis.Folders(folders), managed, game_data
 
     def missions(self, body):
-        """Missions page: every story mission, or one mission with its enemy ships"""
+        """Missions page: every story mission, or one mission with its enemy ships, dialogue and objectives"""
         from deadlock_tools import missions as mis
         files, _managed, _game = self._mission_files(bool(body.get("fresh")))
-        if body.get("number"):
-            return mis.read(self.S, files, int(body["number"]))
         names = {s["id"]: s["name"] for s in self.view(bool(body.get("fresh"))).ships}
+        if body.get("number"):
+            return mis.read(self.S, files, int(body["number"]), names)
         found = mis.donors(self.S, files)
         return {**mis.overview(self.S, files), "ships": [{"type": t, "name": names.get(t, "Ship type %d" % t), "from": [list(w) for w in where]}
                                                          for t, where in sorted(found.items(), key=lambda row: names.get(row[0], "~"))]}
 
     def save_mission(self, body):
-        """change a mission's enemy ships, location and rewards"""
+        """change a mission's enemy ships, location, rewards, dialogue and objectives"""
         from deadlock_tools import missions as mis
         with self.lock:
             files, managed, game_data = self._mission_files(bool(body.get("fresh")))
@@ -5356,6 +5356,81 @@ async function loadFleets(message,open){
   el('div',{class:'card'},el('h3',{},'Campaign fleet sets'),el('p',{class:'hint'},'When the campaign needs an enemy fleet, it takes the sets the story has reached whose fleet points are within your largest fleet, keeps the ones with the highest points (then the latest mission), and picks one of their fleets at random. Sets can be added but not removed, because saved campaigns refer to them by position.'),setsBox),
   el('div',{class:'card'},el('h3',{},'Fleets by difficulty'),el('p',{class:'hint'},'Campaign only. The multiplier is applied to your largest fleet’s points before a set is chosen.'),diffBox));
 }
+/* the Dialogue and Objectives cards of a mission. info: its "story", form: the "story" of the mission list, touch: called on every change.
+   Returns {cards, edits(): what changed, or a message to show as {bad}} */
+function missionStory(info,form,touch){
+ const clone=v=>JSON.parse(JSON.stringify(v)),talk=clone(info.conversations),brief=clone(info.briefing),goals=info.objectives&&clone(info.objectives),max=form.limits;
+ const targetName=Object.fromEntries(info.targets.map(t=>[t.id,t.name])),kindOf=Object.fromEntries(form.newKinds.map(k=>[k.kind,k.label])),talkBox=el('div',{}),briefBox=el('div',{}),goalBox=el('div',{});
+ const least=el('input',{type:'number',min:0,max:max.rounds,step:1,value:info.minRounds,style:'width:5em','aria-label':'Earliest round to win'});least.onchange=()=>touch();
+ const button=(text,label,onclick,off,title)=>el('button',{class:'sec','aria-label':label,disabled:!!off,title:title||'',onclick:()=>{onclick();touch()}},text);
+ const choose=(options,value,label,set,off)=>{const i=el('select',{'aria-label':label,disabled:!!off},...options.map(([v,t])=>el('option',{value:String(v),selected:String(v)===String(value)},t)));i.onchange=()=>{set(options.find(o=>String(o[0])===i.value)[0]);touch()};return i};
+ const count=(value,low,label,set,off)=>{const i=el('input',{type:'number',min:low,max:max.rounds,step:1,value,style:'width:5em','aria-label':label,disabled:!!off});i.onchange=()=>{if(i.value!==''&&i.checkValidity()){set(Number(i.value));touch()}};return i};
+ const tick=(value,label,set)=>{const i=el('input',{type:'checkbox',checked:!!value});i.onchange=()=>{set(i.checked);touch()};return el('label',{},i,' '+label)};
+ const goalName=g=>g.id+'. '+(g.text||'(no text yet)').slice(0,50);
+ function lines(box,rows,original,voices,what,redraw){
+  const known=Object.fromEntries(original.map(l=>[l.textId,l]));
+  box.append(...rows.map((l,i)=>{const n='line '+(i+1)+' of '+what,note=el('span',{class:'hint'}),voice=choose([['','No recording'],...voices.map(v=>[v,'Recording '+v])],l.voice,'Recording of '+n,v=>{l.voice=v;tell()});
+   const tell=()=>{note.textContent=l.voice&&known[l.textId]?.voice===l.voice&&known[l.textId].text!==l.text?'The recording still says the old text.':!l.voice&&known[l.textId]?.voice?'This line now plays without a voice.':''};
+   const text=el('textarea',{rows:2,maxlength:max.text,'aria-label':'Text of '+n,style:'width:100%;box-sizing:border-box;resize:vertical;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:7px;font:inherit'});
+   text.value=l.text;text.oninput=()=>{if(l.voice&&known[l.textId]?.voice===l.voice&&l.text===known[l.textId].text){l.voice='';voice.value=''}l.text=text.value;tell();touch()};tell();
+   return el('div',{style:'margin:8px 0 12px'},el('div',{class:'row'},choose(Object.entries(form.characters).map(([id,name])=>[Number(id),name]),l.character,'Who says '+n,v=>l.character=v),voice,
+     button('↑','Move '+n+' up',()=>{rows.splice(i-1,0,...rows.splice(i,1));redraw()},!i),button('↓','Move '+n+' down',()=>{rows.splice(i+1,0,...rows.splice(i,1));redraw()},i===rows.length-1),
+     button('Remove','Remove '+n,()=>{rows.splice(i,1);redraw()},rows.length<2),note),text)}),
+   button('Add line','Add a line to '+what,()=>{rows.push({character:rows.at(-1)?.character||0,text:'',voice:''});redraw()},rows.length>=max.lines));
+ }
+ const moment=c=>({opening:'at the start',round:'in round '+c.value,objective:'when objective '+c.value+' starts',victory:'after victory',script:'when the mission’s script plays it',enemy:'when enemy '+c.value+' appears'}[c.when]);
+ const opened=new Set();
+ function drawTalk(){
+  const last=goals?-1:info.lastScripted;
+  talkBox.replaceChildren(...talk.map((c,i)=>{const what='“'+c.name+'”',body=el('div',{}),head=el('summary',{}),label=()=>head.textContent=c.name+': '+moment(c)+' ('+c.lines.length+(c.lines.length===1?' line)':' lines)');label();
+   const options=[['opening','At the start'],['round','In a round'],...(goals?[['objective','When an objective starts']]:[]),['victory','After victory']];if(!options.some(o=>o[0]===c.when))options.push([c.when,moment(c)]);
+   const locked=!!c.lock,fixed=locked||c.index!==undefined&&c.index<=last;
+   body.append(el('div',{class:'row'},el('label',{},'Plays ',choose(options,c.when,'When '+what+' plays',v=>{c.when=v;c.value=v==='objective'?goals[0].id:v==='round'?1:0;drawTalk()},locked)),
+     c.when==='round'?el('label',{},'Round ',count(c.value,1,'Round of '+what,v=>{c.value=v;label()},locked)):'',
+     c.when==='objective'?choose(goals.map(g=>[g.id,goalName(g)]),c.value,'Objective of '+what,v=>{c.value=v;label()},locked):'',c.when==='objective'?tick(c.now,'Play at once, not before the next turn',v=>c.now=v):'',
+     button('Remove conversation','Remove '+what,()=>{talk.splice(i,1);drawTalk()},fixed,c.lock||(fixed?'The mission’s script counts the conversations after this one.':''))),
+    c.lock?el('p',{class:'hint'},'The mission’s script plays this one, so it keeps its moment. The lines can change.'):'',c.cutscene?el('p',{class:'hint'},'A cutscene plays with this one. Its length does not follow the lines.'):'');
+   lines(body,c.lines,info.conversations[c.index]?.lines||[],info.voices,what,drawTalk);
+   const d=el('details',{class:'card',open:opened.has(c)},head,body);d.ontoggle=()=>d.open?opened.add(c):opened.delete(c);return d}),
+   button('Add conversation','Add conversation',()=>{const used=new Set(talk.filter(c=>c.when==='round').map(c=>c.value));let round=1;while(used.has(round))round++;const c={name:'New conversation '+(talk.filter(t=>t.index===undefined).length+1),when:'round',value:round,now:false,lines:[{character:0,text:'',voice:''}]};talk.push(c);opened.add(c);drawTalk()},talk.length>=max.conversations));
+ }
+ function drawBrief(){briefBox.replaceChildren();if(brief.length)lines(briefBox,brief,info.briefing,[...new Set(info.briefing.map(l=>l.voice).filter(Boolean))],'the briefing',drawBrief);else briefBox.append(el('p',{class:'hint'},'This mission has no briefing.'))}
+ function drawGoals(){
+  if(!goals){goalBox.replaceChildren(el('p',{class:'hint'},'This mission runs a script instead of an objective list, so its objectives can’t be changed here. For objectives of your own, start from a copy of a mission that has a list.'));return}
+  const next=(g,ends,word)=>[[ends,word],['nothing','Nothing: the mission goes on'],...goals.filter(o=>o!==g).map(o=>[o.id,'Start '+goalName(o)])];
+  goalBox.replaceChildren(el('div',{class:'row'},el('label',{},'Can’t be won before round ',least)),
+   el('p',{class:'hint'},'Ships that have not arrived yet don’t count as enemies left. When some arrive later, set this to the round the last ones arrive in.'),
+   ...goals.map((g,i)=>{const n='objective '+g.id,text=el('input',{type:'text',value:g.text,maxlength:max.text,style:'flex:1;min-width:22em','aria-label':'Text of '+n}),users=goals.filter(o=>o!==g&&[o.success,o.failure,o.with].includes(g.id)).map(o=>o.id).concat(talk.filter(c=>c.when==='objective'&&c.value===g.id).map(c=>'“'+c.name+'”'));
+    text.oninput=()=>{g.text=text.value;touch()};text.onchange=()=>{drawGoals();drawTalk()};
+    const why=!g.id?'Objective 0 starts with the battle, so a mission needs it.':g.lock?'The mission’s script uses it.':users.length?'Still used by '+users.join(', ')+'.':'',limit=form.timeLimit.includes(g.kind),hold=form.hold.includes(g.kind);
+    const points=el('input',{type:'text',value:(g.points||[]).map(p=>p.join(',')).join(' '),placeholder:'X,Z X,Z',style:'min-width:18em','aria-label':'Waypoints of '+n});points.onchange=()=>{g.points=points.value.trim().split(/\s+/).filter(Boolean).map(p=>p.split(',').map(Number));touch()};
+    const zone=el('input',{type:'number',min:50,max:20000,step:1,value:g.zone,style:'width:6em','aria-label':'Zone radius of '+n});zone.onchange=()=>{if(zone.value!==''&&zone.checkValidity()){g.zone=Number(zone.value);touch()}};
+    return el('div',{class:'card'},el('div',{class:'row'},el('strong',{},g.id+'. '+(g.added?kindOf[g.kind]:form.kinds[g.kind])),text,button('Remove','Remove '+n,()=>{goals.splice(i,1);drawGoals();drawTalk()},why,why)),
+     el('div',{class:'row'},el('label',{},'On success ',choose(next(g,'win','Win the mission'),g.success,'Success of '+n,v=>{g.success=v;drawGoals()})),el('label',{},'On failure ',choose(next(g,'lose','Lose the mission'),g.failure,'Failure of '+n,v=>{g.failure=v;drawGoals()})),
+      el('label',{},'Starts together with it ',choose([['','Nothing'],...goals.filter(o=>o!==g&&o.id).map(o=>[o.id,goalName(o)])],g.with??'','Together with '+n,v=>{g.with=v===''?null:v;drawGoals()}))),
+     el('div',{class:'row'},limit?el('label',{title:'0 means no limit'},'Fails after rounds ',count(g.rounds,0,'Time limit of '+n,v=>g.rounds=v)):'',hold?el('label',{title:'0 means until the enemies are gone, or for boarding: at once'},'Hold for rounds ',count(g.rounds,0,'Rounds to hold for '+n,v=>g.rounds=v)):'',
+      form.deadline.includes(g.kind)?el('label',{title:'0 means no deadline'},'Deadline in rounds ',count(g.deadline||0,0,'Deadline of '+n,v=>g.deadline=v)):'',el('label',{title:'0 means it only starts when another objective starts it'},'Also starts in round ',count(g.round||0,0,'Start round of '+n,v=>g.round=v||null)),
+      g.kind===6?el('label',{},'Zone radius ',zone):'',g.kind===1?el('label',{},'Waypoints (X,Z) ',points):'',tick(g.shown,'Show on screen',v=>g.shown=v),[1,2,4].includes(g.kind)?tick(g.countdown,'Show rounds left',v=>g.countdown=v):'',
+      [2,4].includes(g.kind)&&!g.added?tick(g.firstLoss,'Fails when the first ship is lost',v=>g.firstLoss=v):''),
+     g.about?el('p',{class:'hint'},'About: '+g.about):'',
+     g.kind===5||g.kind===3?el('div',{class:'row'},el('span',{},'Targets:'),...info.targets.filter(t=>g.targets.includes(t.id)||t.enemy).map(t=>{const b=el('input',{type:'checkbox',checked:g.targets.includes(t.id),'aria-label':'Target '+t.name+' of '+n});b.onchange=()=>{g.targets=g.kind===3&&b.checked?[t.id]:b.checked?[...g.targets,t.id]:g.targets.filter(x=>x!==t.id);touch();drawGoals()};return el('label',{},b,' '+t.name)})):'')}),
+   el('div',{class:'row'},what,button('Add objective','Add objective',()=>{const kind=form.newKinds[Number(what.value)].kind,id=Math.max(...goals.map(g=>g.id))+1;goals.push({id,kind,added:true,text:'',success:'win',failure:'lose',with:null,round:null,rounds:kind===4?5:0,deadline:0,shown:true,countdown:true,points:kind===1?[]:undefined,targets:kind===5?[]:undefined});drawGoals();drawTalk()},goals.length>=max.objectives)));
+ }
+ const what=el('select',{'aria-label':'Kind of objective to add'},...form.newKinds.map((k,i)=>el('option',{value:i},k.label)));
+ drawTalk();drawBrief();drawGoals();
+ return {cards:[el('div',{class:'card'},el('h3',{},'Objectives'),el('p',{class:'hint'},'Objective 0 starts with the battle. Each one then starts the next, or ends the mission. An objective that nothing starts never appears.'),goalBox),
+   el('div',{class:'card'},el('h3',{},'Dialogue'),el('p',{class:'hint'},'New text has no voice recording. The game shows such a line for 2 seconds, so the editor repeats a longer line until it can be read. Players who switched subtitles off won’t see it. New text is the same in every language.'),
+    el('details',{class:'card'},el('summary',{},'Briefing before the battle ('+brief.length+' lines)'),briefBox),talkBox)],
+  edits(){
+   const out={},same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+   for(const [name,rows] of [['the briefing',brief],...talk.map(c=>['“'+c.name+'”',c.lines])])if(rows.some(l=>!l.text.trim()))return {bad:'Every line of '+name+' needs a text.'};
+   if(goals?.some(g=>!g.text.trim()&&g.added))return {bad:'Every new objective needs a text.'};
+   if(goals?.some(g=>(g.points||[]).some(p=>p.length!==2||p.some(v=>!Number.isFinite(v)))))return {bad:'Write waypoints as X,Z with a space between them, for example 500,-900 0,-2000.'};
+   if(!same(talk,info.conversations))out.conversations=talk;if(!same(brief,info.briefing))out.briefing=brief;
+   if(goals){if(!same(goals,info.objectives))out.objectives=goals;if(Number(least.value)!==info.minRounds)out.minRounds=Number(least.value)}
+   return out;
+  }};
+}
 /* "Install to game" card: on the Missions, Campaigns and Mods tabs */
 function installCard(){
  const box=el('div',{class:'card'}),msg=el('span',{class:'hint'}),names=f=>f.map(x=>x.name+(x.state==='new'?' (new)':'')).join(', ');
@@ -5427,12 +5502,14 @@ async function loadMissions(message,open){
   const what=el('select',{'aria-label':'Ship type to add'},...data.ships.map((s,i)=>el('option',{value:i},s.name)));
   const add=el('button',{class:'sec',onclick:()=>{const s=data.ships[Number(what.value)],last=[...rows].reverse().find(r=>r.position)?.position||[0,0,-3000];
    rows.push({copy:s.from.find(f=>f[0]===m.scene)||s.from[0],type:s.type,name:s.name,round:-1,veterancy:0,difficulty:0,position:[Math.round(last[0]+400),last[1],last[2]]});touch();draw()}},'Add enemy ship');
+  const told=missionStory(m.story,data.story,touch);
   save.onclick=async()=>{
    const bad=[...editor.querySelectorAll('input[type=number]')].find(i=>!i.disabled&&(i.value===''||!i.checkValidity()));
    if(bad){bad.reportValidity();msg.className='msg-bad';msg.textContent=bad.getAttribute('aria-label')+' needs a number from '+bad.min+' to '+bad.max+'.';return}
    const same=rows.length===m.enemies.length&&rows.every((r,i)=>JSON.stringify(r)===JSON.stringify(m.enemies[i])),edits={tylium:Number(tylium.value),rp:Number(rp.value),revision:m.revision};
    if(m.location!==999)edits.location=Number(where.value);
    if(!same)edits.enemies=rows.map(r=>({...(r.object?{object:r.object}:{copy:r.copy}),round:r.round,veterancy:r.veterancy,difficulty:r.difficulty,...(r.position?{position:r.position}:{})}));
+   const extra=told.edits();if(extra.bad){msg.className='msg-bad';msg.textContent=extra.bad;return}Object.assign(edits,extra);
    save.disabled=true;msg.className='hint';msg.textContent='Saving…';
    try{const r=await api('/api/missions/save',{number,edits,fresh:fresh()});originalsUsed();await loadMissions('Saved. '+r.log.join(' | ')+(r.backup?' (backup: '+r.backup+')':''),number)}
    catch(e){msg.className='msg-bad';msg.textContent=e.message;save.disabled=false}};
@@ -5448,12 +5525,13 @@ async function loadMissions(message,open){
     el('div',{class:'row'},el('label',{},'Map location ',where),el('label',{},'Tylium reward ',tylium),el('label',{},'RP reward ',rp))),
    el('div',{class:'card'},el('h3',{},'Enemy ships'),el('p',{class:'hint'},'Round -1 means the ship is there when the battle starts. Drag a ship on the map to move it; the map shows the battle from above, with a line every 1000 units. A new ship brings the loadout it has in the mission it is copied from.'),
     el('div',{style:'overflow-x:auto'},el('table',{class:'alloc'},el('thead',{},el('tr',{},...head.map(h=>el('th',{style:'text-align:left;font-weight:normal'},h)))),table)),el('div',{class:'row'},what,add),map),
+   ...told.cards,
    el('div',{class:'row'},save,discard,msg),
    el('details',{class:'card'},el('summary',{},'Copy this mission'),el('p',{class:'hint'},'Makes a separate mission with its own number from the saved version. Use it in a campaign of your own: in one of the game’s own campaigns, its high number would unlock every ship and strengthen the enemy fleets.'),el('div',{class:'row'},el('label',{},'Scene name ',scene),el('label',{},'Title ',title),copy)));
   draw();
  }
  search.oninput=camp.onchange=drawList;drawList();
- box.replaceChildren(el('p',{class:'hint'},'The story missions of every campaign: who you fight, where the mission is on the map, and what it pays. A battle already saved keeps its ships.'),installCard(),el('div',{class:'row'},camp,search,status),el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor));
+ box.replaceChildren(el('p',{class:'hint'},'The story missions of every campaign: who you fight, what you have to do, what people say, where the mission is on the map, and what it pays. A battle already saved keeps its ships.'),installCard(),el('div',{class:'row'},camp,search,status),el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor));
  if(chosen)await show(chosen);else editor.replaceChildren(el('div',{class:'card'},el('p',{class:'hint'},'Choose a mission on the left.')));
 }
 async function loadCampaigns(message,open){

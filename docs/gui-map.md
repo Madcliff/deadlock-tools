@@ -140,9 +140,13 @@ Commander rank extension reports the first rank that exceeds the XP limit. A gro
 | Map location, Tylium reward, RP reward | Save mission | `/api/missions/save` → `missions set` |
 | Enemy ships: arrival round, veterancy, lowest difficulty, position (fields, or drag on the map) | Save mission | `/api/missions/save` → `missions enemy` |
 | **Add enemy ship** (19 ship types), **Remove** | Save mission | `/api/missions/save` → `missions add`, `missions remove` |
+| Objectives card: earliest round to win | Save mission | `/api/missions/save` → `missions set --min-rounds` |
+| — text, on success, on failure, starts together, rounds, deadline, start round, zone, waypoints, targets, shown, rounds left, first loss; **Add objective** (4 kinds), **Remove** | Save mission | `/api/missions/save` → `missions objective` |
+| Dialogue card: briefing and conversation lines: character, recording, text, order (↑ ↓), **Add line**, **Remove** | Save mission | `/api/missions/save` → `missions line` |
+| — when a conversation plays, play at once; **Add conversation**, **Remove conversation** | Save mission | `/api/missions/save` → `missions conversation` |
 | Copy this mission (scene name, title) | **Copy mission** (immediate) | `/api/missions/copy` → `missions copy` |
 
-`missions ships` and `missions locations` list what the two selection boxes offer.
+`missions ships` and `missions locations` list what the two selection boxes offer. `missions dialogue` and `missions objectives` show what the two cards show. On the command line, move a line by removing it and adding it with `--before`.
 
 ## Campaigns
 

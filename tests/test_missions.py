@@ -74,7 +74,8 @@ class Missions(unittest.TestCase):
         rows[free[1]].update(position=[100, 20, -3000], round=4, difficulty=2)
         del rows[free[0]]
         changed, log = missions.apply(self.S, self.files, 2, {"enemies": rows, "revision": self.view["revision"]})
-        self.assertEqual((list(changed), len(log)), (["level21"], 3))
+        self.assertEqual((list(changed), len(log)), (["level21"], 4))
+        self.assertIn("can be won from round 0", log[-1])             # the ship arrives in round 4
         after = self.after(changed)["enemies"]
         self.assertEqual(len(after), len(self.view["enemies"]) - 1)
         moved = next(e for e in after if e["object"] == self.view["enemies"][free[1]]["object"])
