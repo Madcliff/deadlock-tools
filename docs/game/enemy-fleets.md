@@ -1,7 +1,7 @@
 # Enemy fleets
 
 Read from the stock `Assembly-CSharp.dll` and level files. Edited with Game balance → Enemy fleets or
-`shipdb enemyfleets` / `setenemyfleet` / `swapenemyship` / `setenemyset` / `setenemydifficulty` (`fleets.py`).
+`shipdb enemyfleets` / `setenemyfleet` / `newenemyfleet` / `removeenemyfleet` / `swapenemyship` / `setenemyset` / `setenemydifficulty` (`fleets.py`).
 
 ## Where they are
 
@@ -24,10 +24,25 @@ name and write every copy.
 - `SurvivalInfo`: used in survival, its wave, whether it arrives as reinforcements, and whether it is also in the pool for
   a disadvantaged spawn. The game logs an error and has no fleet when a wave has no usable main fleet, so the tools
   refuse to empty one.
+- `FleetTag`: None, Hacking, Gunship, Carrier, Cruiser or Basestar. A second-campaign resource mission rolls a tag and drops
+  the fleets of the chosen set with another one; if none matches, it uses the last fleet left. First campaign: unused.
+- `ChallengeUnlockLevel`, `SkirmishFleetID`: left over from a skirmish challenge mode; new fleets have 0.
 - `DLCsRequired`: the fleet is skipped unless the player owns all of them.
 
 Stock fleets have at most 16 ships. More are allowed up to 30, with a note; whether every map deploys that many cleanly
 has not been checked.
+
+## New fleets
+
+The composer finds its fleets with `GetComponentsInChildren<FleetBuildData>()`, so a new fleet needs no registration: the
+tools add a GameObject, Transform and `FleetBuildData` as the last child of the composer, in every level file that has it.
+Skirmish and survival then see it by its flags; the campaign needs it in a fleet set. This is read from the code; a new
+fleet has not been tried in the running game.
+
+The three objects get consecutive path ids. No stock fleet has that (Unity numbers the objects of a level by type), so
+that is how the tools recognise a created fleet. Only those can be removed, and only when no set refers to them.
+
+A new fleet at the end of a set does not disturb running campaigns, which remember a fleet by its position in the set.
 
 ## How the campaign picks a fleet
 

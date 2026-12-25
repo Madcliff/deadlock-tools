@@ -1,5 +1,5 @@
 """Enemy fleets, campaign balance and battle rules, on the vanilla level files (tests/regression_inputs.json)."""
-import json, os, re, unittest
+import json, os, re, struct, unittest
 
 from deadlock_tools import balance, fleets, level_tables as lt, shipdb as sd
 
@@ -44,8 +44,6 @@ class GameBalance(unittest.TestCase):
 
     def test_saving_unchanged_values_writes_nothing(self):
         edits = {n: {"fleets": c["fleets"], "sets": c["sets"], "difficulty": c["difficulty"]} for n, c in self.view.items()}
-        for edit in edits.values():
-            edit["fleets"] = {n: {k: v for k, v in f.items() if k != "suffix"} for n, f in edit["fleets"].items()}
         self.assertEqual(fleets.apply(self.S, self.levels, edits, self.known), ({}, []))
 
     def test_adding_a_ship_changes_only_that_fleet_in_every_copy(self):
@@ -91,6 +89,70 @@ class GameBalance(unittest.TestCase):
         for sets in (self.view[FIRST]["sets"][:-1], [{**s, "points": 5} for s in self.view[FIRST]["sets"]]):
             with self.assertRaises(ValueError):
                 fleets.apply(self.S, self.levels, {FIRST: {"sets": sets}}, self.known)
+
+    def new_fleet(self):
+        medusa = fleets.default_loadout(self.ship("Cylon Medusa"), self.known)
+        sets = [dict(s) for s in self.view[FIRST]["sets"]]
+        sets[2]["fleets"] = sets[2]["fleets"] + ["Medusa Pack"]
+        return {"new": {"Medusa Pack": {"like": "RevenantGroup1(SI)", "ships": [medusa] * 3, "skirmish": True, "suffix": "Pack", "tag": 2}}, "sets": sets}
+
+    def test_a_new_fleet_is_added_to_every_copy(self):
+        edit = self.new_fleet()
+        changed, log = fleets.apply(self.S, self.levels, {FIRST: edit}, self.known)
+        self.assertEqual(sorted(changed), ["level5", "level6", "level7", "level8"])
+        self.assertFalse([line for line in log if "will not appear" in line])
+        after = self.reread(changed)
+        fleet = after[FIRST]["fleets"].pop("Medusa Pack")
+        self.assertEqual((fleet["ships"], fleet["suffix"], fleet["tag"], fleet["skirmish"], fleet["survival"]),
+                         (edit["new"]["Medusa Pack"]["ships"], "Pack", 2, True, False))
+        self.assertEqual((after[FIRST]["own"], after[FIRST]["differs"], after[FIRST]["sets"]), (["Medusa Pack"], [], edit["sets"]))
+        self.assertEqual(after[FIRST]["fleets"], self.view[FIRST]["fleets"])
+        self.assertEqual(after[SECOND], self.view[SECOND])
+        for file, data in changed.items():
+            objects = {n: {p: d[o:o + s] for p, o, s, _c, _e in sd.read_objects(d)} for n, d in (("old", self.levels[file]), ("new", data))}
+            added = sorted(objects["new"].keys() - objects["old"].keys())
+            self.assertEqual(added, list(range(max(objects["old"]) + 1, max(objects["old"]) + 4)))
+            composer = fleets.Composer(self.S, data, file)
+            # only the set table and the composer's list of child objects are different
+            self.assertEqual({p for p in objects["old"] if objects["old"][p] != objects["new"][p]}, {composer.pid, composer.transform})
+            parts = fleets._objects(data)
+            self.assertEqual(fleets._game_object(data, parts, added[0]), ("Medusa Pack", added[1]))
+            self.assertEqual(fleets._transform(data, parts, added[1]), (added[0], composer.transform))
+            self.assertTrue(objects["new"][composer.transform].count(struct.pack("<iq", 0, added[1])) == 1)
+
+    def test_a_new_fleet_can_be_edited_and_removed(self):
+        changed, _log = fleets.apply(self.S, self.levels, {FIRST: self.new_fleet()}, self.known)
+        levels = {**self.levels, **changed}
+        edited, _log = fleets.apply(self.S, levels, {FIRST: {"fleets": {"Medusa Pack": {"survival": True, "wave": 4}}}}, self.known)
+        view = {c["name"]: c for c in fleets.read(self.S, {**levels, **edited})}
+        self.assertEqual((view[FIRST]["fleets"]["Medusa Pack"]["wave"], view[FIRST]["own"]), (4, ["Medusa Pack"]))
+        with self.assertRaisesRegex(ValueError, "still in a campaign fleet set"):
+            fleets.apply(self.S, levels, {FIRST: {"remove": ["Medusa Pack"]}}, self.known)
+        removed, _log = fleets.apply(self.S, levels, {FIRST: {"remove": ["Medusa Pack"], "sets": self.view[FIRST]["sets"]}}, self.known)
+        self.assertEqual({n: removed[n] == self.levels[n] for n in removed}, dict.fromkeys(["level5", "level6", "level7", "level8"], True))
+
+    def test_bad_new_fleets_are_refused(self):
+        ships = [fleets.default_loadout(self.ship("arachne"), self.known)]
+        self.assertEqual([c["own"] for c in self.view.values()], [[], []])
+        for name, change in (("revenantgroup1(si)", {"ships": ships}), ("", {"ships": ships}), ("a/b", {"ships": ships}), ("a,b", {"ships": ships}),
+                             ("x" * 61, {"ships": ships}), ("ok", {}), ("ok", {"like": "nope"}), ("ok", {"ships": ships, "tag": 99})):
+            with self.subTest(name=name, change=change), self.assertRaises(ValueError):
+                fleets.apply(self.S, self.levels, {FIRST: {"new": {name: change}}}, self.known)
+        with self.assertRaisesRegex(ValueError, "game's own fleets"):
+            fleets.apply(self.S, self.levels, {FIRST: {"remove": ["ArachneAll"]}}, self.known)
+
+    def test_new_fleet_commands(self):
+        view, tags = list(self.view.values()), fleets.tag_names(self.S)
+        edits = fleets._new_fleet_edits(view, self.known, tags, [SECOND + "/Hunters", "like", "nemesisgroup1", "add", "arachne", "tag", "carrier", "sets", "1,3"])
+        new = edits[SECOND]["new"]["Hunters"]
+        self.assertEqual((new["like"], new["tag"], len(new["ships"])), ("NemesisGroup1", 3, len(self.view[SECOND]["fleets"]["NemesisGroup1"]["ships"]) + 1))
+        self.assertEqual([i for i, s in enumerate(edits[SECOND]["sets"]) if "Hunters" in s["fleets"]], [0, 2])
+        changed, _log = fleets.apply(self.S, self.levels, edits, self.known)
+        after = self.reread(changed)
+        self.assertEqual((sorted(changed), after[SECOND]["fleets"]["Hunters"]["tag"]), (["level85"], 3))
+        undo = fleets._remove_fleet_edits(list(after.values()), ["hunters"])
+        changed, _log = fleets.apply(self.S, {**self.levels, **changed}, undo, self.known)
+        self.assertEqual(self.reread(changed)[SECOND], self.view[SECOND])
 
     def test_a_survival_wave_cannot_lose_its_last_fleet(self):
         wave = 1

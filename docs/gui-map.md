@@ -121,7 +121,9 @@ Commander rank extension reports the first rank that exceeds the XP limit. A gro
 
 | View | Controls | Endpoint → tool |
 |---|---|---|
-| Enemy fleets | campaign, use and text filters; per fleet: ships (add, copy, remove), squadrons and munitions per slot, survival wave and flags, skirmish, DLC | `/api/fleets`, `/api/fleets/save` → `shipdb enemyfleets`, `setenemyfleet` |
+| Enemy fleets | campaign, use and text filters; per fleet: ships (add, copy, remove), squadrons and munitions per slot, survival wave and flags, skirmish and skirmish name, fleet type, DLC, **Add to campaign fleet set…** | `/api/fleets`, `/api/fleets/save` → `shipdb enemyfleets`, `setenemyfleet` |
+| — Name of a new fleet, **Copy chosen fleet**, **New fleet** | staged | `/api/fleets/save` (`new`) → `shipdb newenemyfleet` |
+| — **Remove fleet** (only on fleets you created) | staged | `/api/fleets/save` (`remove`) → `shipdb removeenemyfleet` |
 | — Replace … with …, one in every N | staged for the listed fleets | `/api/fleets/save` → `shipdb swapenemyship` |
 | — Campaign fleet sets | name, story mission, fleet points, fleets; **Add fleet set** | `/api/fleets/save` → `shipdb setenemyset` |
 | — Fleets by difficulty | point multiplier, additional fleets, cap, no cap | `/api/fleets/save` → `shipdb setenemydifficulty` |
