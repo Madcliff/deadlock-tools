@@ -5,6 +5,8 @@
 - New **Missions** tab, and a matching `missions` command, for the story missions of every campaign:
   - Add, remove and move enemy ships, and set their arrival round, veterancy and lowest difficulty. All 19 enemy ship types can be used in any mission.
   - Change the mission's place on the campaign map and its Tylium and RP rewards.
+  - Change the dialogue: the briefing, what each conversation says, who says it and when it plays, and add conversations. New lines have no voice recording and need subtitles. Not played in the game yet.
+  - Change the objectives of missions 1 to 26 and 28: texts, what winning or losing each one leads to, time limits and targets. Add objectives of four kinds. The other missions run scripts. Not played in the game yet.
   - Copy a mission as a new one with its own scene, to change it without touching the original. Use the copy in a campaign of your own (below).
 
 ## Campaigns

@@ -180,7 +180,7 @@ Each mission scene has one `Scenario`: enemies and the round they appear, neutra
 - **Objective list**, the older system: a chain of `MissionObjective` records with success, failure and concurrent links and round limits.
 - **FlowCanvas graph**, used by the later DLC missions: nodes that wait for events and call actions. [engine-scenes.md](engine-scenes.md) shows which missions have one.
 
-Some missions add a script that extends `StoryMissionBase`.
+Some missions add a script that extends `StoryMissionBase`. How dialogue and the objective list work in detail, and what the editor changes: [mission-story.md](mission-story.md).
 
 ## Replay
 

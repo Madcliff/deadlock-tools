@@ -151,6 +151,39 @@ class Localisation:
             raise ValueError("The saved localisation failed its round-trip check.")
         return output
 
+    def put_rows(self, tables, note):
+        """write rows for a tool in one pass. tables: {table: {ID: text}}, the same text in every language; a row that
+        exists is replaced with its note. Returns the new file."""
+        if any(char in note for char in "\r\n\0|"):
+            raise ValueError("Notes must be on one line without pipe characters.")
+        replacements = {}
+        for table, rows in tables.items():
+            for text in rows.values():
+                if not text.strip() or any(char in text for char in "\r\n\0|"):
+                    raise ValueError("Texts must be non-empty and on one line, without pipe characters.")
+            for pid, prefix, script in self.tables[table].values():
+                lines, entries = read_string_rows(script)
+                at = {key: index for index, key, _text, _suffix in reversed(entries)}
+                newline = next(iter(re.findall(r"\r\n|\n|\r", script)), "\r\n")
+                if lines and not lines[-1].endswith(("\r", "\n")):
+                    lines[-1] += newline
+                for key, text in rows.items():
+                    line = f"{key}|{text}|{note}{newline}"
+                    if key in at:
+                        lines[at[key]] = line
+                    else:
+                        lines.append(line)
+                encoded = "".join(lines).encode("utf-8")
+                payload = prefix + struct.pack("<I", len(encoded)) + encoded
+                replacements[pid] = payload + bytes((-len(payload)) % 4)
+        output = self._replace_objects(replacements)
+        verified = self.__class__(output)
+        for table, rows in tables.items():
+            saved = {row["id"]: row["translations"] for row in verified.table(table)["rows"]}
+            if any(cell["text"] != text for key, text in rows.items() for cell in saved[key].values()):
+                raise ValueError("The saved localisation failed its round-trip check.")
+        return output
+
     def _replace_objects(self, replacements):
         """Splice replacement payloads into the resources file.
 

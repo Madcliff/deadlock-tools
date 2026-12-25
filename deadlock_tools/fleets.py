@@ -141,8 +141,13 @@ def difficulty_names(S):
     return sd.enum_names(S, S.typedef_index("DDODCGAHHJG"))
 
 
+# the names the game's main menu shows; the code calls some of them something else (1 is SGUCampaign)
+DLC_TITLES = {0: "Reinforcement Pack", 1: "The Broken Alliance", 2: "Anabasis", 3: "Sin & Sacrifice", 4: "Resurrection", 5: "Ghost Fleet",
+              6: "Armistice", 7: "Modern Ships Pack"}
+
+
 def dlc_names(S):
-    return sd.enum_names(S, S.typedef_index("ELGKEJLKEMM"))
+    return {number: DLC_TITLES.get(number, name) for number, name in sd.enum_names(S, S.typedef_index("ELGKEJLKEMM")).items()}
 
 
 def read(S, levels):

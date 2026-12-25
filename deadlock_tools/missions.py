@@ -1,4 +1,4 @@
-"""Story missions: enemy ships, map location and rewards, and copies of a mission as a scene of its own.
+"""Story missions: enemy ships, map location and rewards, dialogue and objectives (mission_story.py), and copies of a mission as a scene of its own.
 
 A mission is spread over three places (docs/game/custom-campaigns.md):
 
@@ -22,7 +22,7 @@ import re
 import struct
 import sys
 
-from deadlock_tools import level_tables as lt, shipdb as sd
+from deadlock_tools import level_tables as lt, mission_story as story, shipdb as sd
 
 TABLE_LEVELS = ("level5", "level85")
 MENU_LEVEL = "level3"                    # main menu: its copy of the campaign scripts is the one the game keeps
@@ -30,6 +30,7 @@ FROM_START = -1                          # RoundToSpawn of a ship that is there 
 DYNAMIC_LOCATION = 999                   # the campaign script picks the place (Ghost Fleet, Armistice)
 MAX_ENEMIES = 40                         # the largest stock mission has 30
 MAX_COORDINATE = 20000
+STORY_EDITS = ("conversations", "briefing", "objectives", "minRounds")
 CAMPAIGNS = {0: "Deadlock", 1: "The Broken Alliance", 2: "Sin and Sacrifice", 3: "Resurrection", 4: "Ghost Fleet Offensive", 5: "Armistice"}
 SCENE_NAME = re.compile(r"[a-z][a-z0-9_]{2,39}", re.ASCII)
 _DATA_FILE = re.compile(r"level\d+|sharedassets\d+\.assets|resources\.assets|globalgamemanagers(\.assets)?")
@@ -149,11 +150,12 @@ class Scene:
     def _ship(self, entry):
         go = entry["Object"][1][1]
         if go not in self.objects:
-            return {"object": go, "name": "(missing)", "type": None, "position": None, "scripted": True}
+            return {"object": go, "info": None, "name": "(missing)", "type": None, "position": None, "scripted": True}
         parts = self.components(go)
-        info = next((_prefix(self.S, "ShipInfo", self.body(p), "ShipId")[0] for p in parts if self.kind(p) == "ShipInfo"), None)
+        pid = next((p for p in parts if self.kind(p) == "ShipInfo"), None)
+        info = pid and _prefix(self.S, "ShipInfo", self.body(pid), "ShipId")[0]
         position = [float("%.7g" % v) for v in struct.unpack_from("<3f", self.body(parts[0]), 28)]
-        return {"object": go, "name": self.name(go), "type": info and info["ShipType"], "position": position,
+        return {"object": go, "info": pid, "name": self.name(go), "type": info and info["ShipType"], "position": position,
                 "scripted": bool(entry["WaitForObjectiveEvent"])}
 
     def subtree(self, go):
@@ -278,7 +280,7 @@ def overview(S, files):
                          "location": info["AnchorPointId"], "tylium": info["StoryRewards"]["Tylium"], "rp": info["StoryRewards"]["ReqPoints"],
                          "campaigns": [called.get(c, "Campaign %d" % c) for c in sorted(use.get(scene, []))]})
     return {"missions": missions, "locations": places, "veterancy": sd.enum_names(S, S.typedef_index(VETERANCY)),
-            "difficulties": sd.enum_names(S, S.typedef_index(DIFFICULTY)), "maxEnemies": MAX_ENEMIES}
+            "difficulties": sd.enum_names(S, S.typedef_index(DIFFICULTY)), "maxEnemies": MAX_ENEMIES, "story": story.choices()}
 
 
 def donors(S, files):
@@ -309,8 +311,8 @@ def _find(S, files, number):
     return info, name
 
 
-def read(S, files, number):
-    """one mission with its enemy ships"""
+def read(S, files, number, ships=None):
+    """one mission with its enemy ships, dialogue and objectives. ships: {ship type: name}, for the objective texts"""
     info, name = _find(S, files, number)
     data = files.read(name)
     scene = Scene(S, script_names(files), data).mark_scripted()
@@ -318,7 +320,7 @@ def read(S, files, number):
                for ship, entry in zip(scene.ships, scene.tree["Enemies"])]
     return {"number": number, "scene": info["EnvironmentName"], "file": name, "location": info["AnchorPointId"],
             "tylium": info["StoryRewards"]["Tylium"], "rp": info["StoryRewards"]["ReqPoints"], "grid": scene.tree["GridSize"], "enemies": enemies,
-            "extras": scene.extras(), "revision": hashlib.sha256(data).hexdigest()}
+            "extras": scene.extras(), "story": story.read(S, files, info, scene, ships), "revision": hashlib.sha256(data).hexdigest()}
 
 
 # --------------------------------------------------------------------------- editing
@@ -350,7 +352,8 @@ def _position(row, what):
 
 def apply(S, files, number, edits, tools=None):
     """edits: {"location", "tylium", "rp", "enemies": [{"object": path id} or {"copy": [scene, index]}, each with optional
-    "round", "veterancy", "difficulty", "position"], "revision"}. `enemies` is the whole new list, in order.
+    "round", "veterancy", "difficulty", "position"], "conversations", "briefing", "objectives", "minRounds" (all four:
+    mission_story.apply), "revision"}. `enemies` is the whole new list, in order.
     tools: (UnityPy, TypeTreeGenerator, Managed folder, BSG_Data folder), needed to add ships.
     Returns ({file: bytes}, log)."""
     info, name = _find(S, files, number)
@@ -372,21 +375,40 @@ def apply(S, files, number, edits, tools=None):
             if value != info["StoryRewards"][field]:
                 rewards[field] = value
                 log.append("%s: %d -> %d" % (label, info["StoryRewards"][field], value))
-    if wanted or rewards:
+    data = new = files.read(name)
+    told, scripts, briefing = any(edits.get(key) is not None for key in STORY_EDITS), script_names(files), None
+    if (told or edits.get("enemies") is not None) and edits.get("revision") and edits["revision"] != hashlib.sha256(data).hexdigest():
+        raise ValueError("the mission changed on disk. Reload it before saving.")
+    if told:                                                     # first: a ship an objective lets go of can be removed below
+        new, briefing, texts, lines = story.apply(S, files, info, Scene(S, scripts, data), edits)
+        out.update(texts)
+        log += lines
+    if wanted or rewards or briefing is not None:
         def change(tree):
             entry = tree["StoryMissionInfo"][number - 1]
             entry.update(wanted)
             entry["StoryRewards"].update(rewards)
+            if briefing is not None:
+                entry["MissionBriefingDialogue"]["Lines"] = briefing
         out.update(_table_edit(S, files, change))
     if edits.get("enemies") is not None:
-        data = files.read(name)
-        if edits.get("revision") and edits["revision"] != hashlib.sha256(data).hexdigest():
-            raise ValueError("the mission changed on disk. Reload it before saving.")
-        new, lines = _edit_enemies(S, files, info["EnvironmentName"], data, edits["enemies"], tools)
-        if new != data:
-            out[name] = new
+        before = new
+        new, lines = _edit_enemies(S, files, info["EnvironmentName"], new, edits["enemies"], tools)
+        if new != before:
             log += lines
+    if new != data:
+        out[name] = new
+        log += _arrival_note(story.Story(S, Scene(S, scripts, new)))
     return out, log
+
+
+def _arrival_note(told):
+    """a warning when the player can win before the last enemies arrive: ships that are not there yet do not count"""
+    last = max((e["RoundToSpawn"] for e in told.tree["Enemies"] if not e["WaitForObjectiveEvent"]), default=FROM_START)
+    if told.listed and last > told.tree["MinimumRounds"] and any(row["ObjectiveType"] in (0, 4) for row in told.tree["MissionObjectives"]):
+        return ["note: ships arrive up to round %d, but the mission can be won from round %d by destroying the ships that are there" % (
+            last, told.tree["MinimumRounds"])]
+    return []
 
 
 def _beside(scene, adding):

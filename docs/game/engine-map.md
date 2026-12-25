@@ -9,6 +9,7 @@ Everything here was read from the unmodified GOG 1.5.113 build. The vanilla `Ass
 | [engine-battle.md](engine-battle.md) | Rounds, ticks, orders, damage, subsystems, squadrons, missiles, AI, replay, missions |
 | [engine-campaign.md](engine-campaign.md) | Campaign script, war room turn, battle queue, resource missions, officers |
 | [custom-campaigns.md](custom-campaigns.md) | How campaigns are stored, and what a test campaign showed |
+| [mission-story.md](mission-story.md) | Mission dialogue and objectives, and what the editor does with them |
 | [engine-data-and-saves.md](engine-data-and-saves.md) | Level files, tables, bundles, text, config and save files |
 | [engine-multiplayer.md](engine-multiplayer.md) | Multiplayer, skirmish, survival |
 | [engine-presentation.md](engine-presentation.md) | UI, input, cameras, audio, tutorials, achievements |
