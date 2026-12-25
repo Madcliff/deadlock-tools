@@ -51,7 +51,8 @@ The 2026-11-21 fighter-duration update sets stun and evade-jam to 360 ticks (thr
 
 `dll_build.py` runs the same programs everywhere: `mcs.exe` 6.12, Mono.Cecil 0.11.1 and the precompiled
 `merge_custom_modules.exe` / `add_ship_type_enum.exe`. `scripts/build_dll_tools.py` collects them from one pinned
-conda-forge Mono package. On Linux the bundled Mono runtime runs them; it has no GAC, so `MONO_PATH` points at its class
+conda-forge Mono package and the NuGet Mono.Cecil. Mono's own mcs calls string and array methods that the .NET
+Framework lacks, so `scripts/retarget_mcs.cs` swaps those calls first. On Linux the bundled Mono runtime runs them; it has no GAC, so `MONO_PATH` points at its class
 libraries. On Windows they run on the .NET Framework that Windows includes. mcs is kept instead of Roslyn because the
 merge copies types member by member and refuses compiler-made helper types, which Roslyn emits more of. All code,
 the commander code included, compiles against the game's own `mscorlib.dll`. The output is deterministic: the same input
