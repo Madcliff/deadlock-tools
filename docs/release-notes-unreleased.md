@@ -1,3 +1,7 @@
 # Unreleased changes
 
-Nothing yet. See [release-notes-0.9.0.md](release-notes-0.9.0.md) for the latest release.
+## Backups
+
+- New **Backups** tab, and a matching `backups` command, to undo saves. **Undo this save** puts the files of one save back as they were before it. **Undo this and newer** takes the whole work folder back to before that save. The editor shows what will change and asks first, and a restore can be undone the same way.
+- Backups made by earlier versions can be restored too, if they keep the `BSG_Data/` folder layout.
+- Copying a ship and saving a ship's own jamming penalties now keep the same kind of backup as every other save. The jamming file had none.

@@ -102,8 +102,7 @@ class EditorSaves(unittest.TestCase):
         self.assertTrue(result["ok"], result["output"])
         self.assertIn("wrote " + path, result["output"])
         self.assertNotIn(project.stage_root, result["output"])
-        folder, = os.listdir(project.backups)
-        self.assertIn(folder, result["output"])
+        folder, = [name for name in os.listdir(project.backups) if name in result["output"]]
         self.assertEqual(read(os.path.join(project.backups, folder, "BSG_Data", "level5")), first)
 
     def test_database_squadron_hull_updates_the_level_tables(self):
@@ -127,7 +126,7 @@ class EditorSaves(unittest.TestCase):
     def assert_backup(self, project, backup, before):
         """the backup folder holds exactly these earlier work files"""
         found = {os.path.join(project.work, os.path.relpath(os.path.join(folder, name), backup)): read(os.path.join(folder, name))
-                 for folder, _dirs, names in os.walk(backup) for name in names}
+                 for folder, _dirs, names in os.walk(backup) for name in names if name != "backup.json"}
         self.assertEqual(found, before)
 
     def test_settings_saves_keep_a_backup(self):

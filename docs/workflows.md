@@ -106,6 +106,19 @@ beside the work folder; set another with **Backups folder** on the Settings tab 
 outside the work folder, because the work folder mirrors `BSG_Data/` and is merged into the game.
 In a terminal, `missions`, `campaigns`, `commanders` and `mod` keep the same backups; the other commands make none.
 
+To undo a save, open the **Backups** tab, or use `backups list` and `backups restore`:
+
+- **Undo this save** puts the files of that save back as they were before it, and removes files it created. Newer saves
+  that changed the same files lose those changes; the editor names them and asks first.
+- **Undo this and newer** (`--later`) takes the whole work folder back to before that save.
+- A restore makes a backup too, so you can undo it.
+
+One **Save ship** can make up to three backups: the bundle, the ship stats, and the DLL and UI update.
+
+Each backup folder has a `backup.json` that lists the files the save replaced and created. Backups made by older
+versions have none. They can be restored if they keep the `BSG_Data/` layout, but files that such a save created are not removed.
+Folders you made yourself are not listed.
+
 ## Install, verify, and roll back
 
 1. Close the game and back up the destination files and your save.
