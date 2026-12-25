@@ -74,7 +74,8 @@ class Tools(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = sd.Db(os.path.join(MANAGED, "Assembly-CSharp.dll"), os.path.join(LEVELS, "level0"))
             project = editor.Project.__new__(editor.Project)
-            project.work_paths, project.bundles, project.lock = {"bundles": tmp}, None, threading.Lock()
+            project.work, project.backups = os.path.join(tmp, "work"), os.path.join(tmp, "work-backups")
+            project.work_paths, project.bundles, project.lock = {"bundles": project.work}, None, threading.Lock()
             project.view = lambda fresh=False: db
             loaded = project.mechanics_settings()
             self.assertEqual(loaded["campaign_refit_pairs"], DEFAULT)

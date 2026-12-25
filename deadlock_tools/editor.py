@@ -33,6 +33,7 @@ if __package__ in (None, ""): sys.path.insert(0, os.path.dirname(os.path.dirname
 from deadlock_tools import config
 from deadlock_tools import commander_editor as cmod
 from deadlock_tools import commander_tree as ctree
+from deadlock_tools import game_install
 from deadlock_tools import launcher
 from deadlock_tools import localisation as loc
 from deadlock_tools import shipdb as sd
@@ -1011,7 +1012,7 @@ class Project:
             except ValueError:
                 continue
         return {"composers": fleets.read(self.S, levels), "known": known, "loadouts": loadouts, "maxShips": fleets.MAX_SHIPS,
-                "difficulties": fleets.difficulty_names(self.S), "dlc": fleets.dlc_names(self.S)}
+                "difficulties": fleets.difficulty_names(self.S), "dlc": fleets.dlc_names(self.S), "tags": fleets.tag_names(self.S)}
 
     def save_enemy_fleets(self, body):
         from deadlock_tools import fleets
@@ -2267,8 +2268,8 @@ class Project:
         r, files, _backup = self.run_staged(("dll", "levels") if "--repair-bay-shortcuts" in cmd else ("dll",), cmd, 300, "dll-revert")
         return {"ok": r.returncode == 0, "output": self.tool_output(r), "dst": dst, "files": files}
 
-PATH_KEYS = ("levels", "dll", "bundles", "work", "backups")
-STATE = {"cfg": {"levels": "", "dll": "", "bundles": "", "work": config.resolve(config.DEFAULTS["work"]), "backups": ""}, "P": None, "error": ""}
+PATH_KEYS = ("levels", "dll", "bundles", "work", "backups", "game")
+STATE = {"cfg": {"levels": "", "dll": "", "bundles": "", "work": config.resolve(config.DEFAULTS["work"]), "backups": "", "game": ""}, "P": None, "error": ""}
 
 
 def _need(v, k, what):
@@ -2416,6 +2417,7 @@ def configure(cfg, save=True):
         raise ValueError("the level data folder cannot be the work folder's BSG_Data tree; choose the game's default level-data folder")
     try: config.backups_root(cfg["work"], cfg["backups"] or None)
     except SystemExit as e: raise ValueError(str(e))
+    if cfg["game"]: game_install.data_folder(cfg["game"])
     try: P = Project(cfg["levels"], cfg["dll"], cfg["work"], cfg["bundles"] or None, cfg["backups"] or None)
     except BaseException as e: raise ValueError(str(e) or "could not read the level data")
     STATE.update(cfg=cfg, P=P, error="")
@@ -2429,6 +2431,35 @@ def config_info():
     return {**c, "backups_effective": P.backups if P else "", "ready": P is not None, "error": STATE["error"], "tables": len(P.table_files) if P else 0,
             "bundle_files": P.bundle_files() if P else [], "base_bundle_files": P.base_bundle_files() if P else [], "bundle_dir": P.bundles if P else c["bundles"],
             "home": os.path.expanduser("~"), "can_install_launcher": launcher.supported()}
+
+
+def game_installer(expected=None):
+    """the Installer of the configured game folder; expected: the folder the page showed when the person confirmed"""
+    cfg, P = STATE["cfg"], STATE["P"]
+    game, why = game_install.find_game(cfg["game"], cfg["levels"])
+    if not game: raise ValueError(why)
+    if expected is not None and expected != game: raise ValueError("the game folder changed; reload the page")
+    return game_install.Installer(P.work, game, P.backups)
+
+
+def install_status():
+    cfg = STATE["cfg"]
+    game, why = game_install.find_game(cfg["game"], cfg["levels"])
+    if not game: return {"game": "", "why": why, "files": [], "same": 0, "last": None, "running": False}
+    with STATE["P"].lock:
+        return {**game_installer().status(), "sameFolder": config.same_file(game, cfg["levels"])}
+
+
+def install_run(body):
+    with STATE["P"].lock:                                             # no save may write the work folder meanwhile
+        files, folder = game_installer(body.get("game", "")).install()
+    return {"files": files, "backup": folder}
+
+
+def install_undo(body):
+    with STATE["P"].lock:
+        files, when = game_installer(body.get("game", "")).undo()
+    return {"files": files, "time": when}
 
 
 def browse(path, files):
@@ -2552,6 +2583,9 @@ class Handler(BaseHTTPRequestHandler):
                 from deadlock_tools import backups
                 return self.send(backups.restore(P, body["name"], bool(body.get("later")), body["expected"]))
             if self.path == "/api/campaigns/delete": return self.send(P.delete_campaign(body))
+            if self.path == "/api/install": return self.send(install_status())
+            if self.path == "/api/install/run": return self.send(install_run(body))
+            if self.path == "/api/install/undo": return self.send(install_undo(body))
             if self.path == "/api/allocations/save": return self.send(P.save_allocations(body))
             if self.path == "/api/bays": return self.send(P.bays(body["path"]))
             if self.path == "/api/bays/realign":
@@ -4006,7 +4040,7 @@ function loadBundleTools(bundle,bundleOptions,initialFile=''){
    const folder=await pickPath({files:false,start:state.info.bundle_dir||state.info.home,title:'Choose the default ship-bundle folder'});
    if(!folder)return;
    try{
-     state.info=await api('/api/config',{levels:state.info.levels,dll:state.info.dll,bundles:folder,work:state.info.work});
+     state.info=await api('/api/config',{levels:state.info.levels,dll:state.info.dll,bundles:folder,work:state.info.work,backups:state.info.backups,game:state.info.game});
      bundleForm=undefined;
      sel.replaceChildren(el('option',{value:''},state.info.bundle_files.length?'Choose a bundle from this folder':'No bundles found in this folder'),...state.info.bundle_files.map(name=>el('option',{value:name},name)));
      for(const dest of ['defender_donor','celestra_donor','hydra_donor','gorgon_donor','medusa_donor','stealth']){
@@ -4486,9 +4520,9 @@ function loadMods(){
     exportStatus.textContent='Exported '+result.files+' file(s) to '+result.archive;
    },exportStatus),exportStatus),
   el('div',{class:'card'},el('h3',{},'Import mod'),
-   el('p',{class:'hint'},'Preview can merge compatible ship stat edits from the same baseline. Conflicts block staging. Game files are installed separately.'),
+   el('p',{class:'hint'},'Preview can merge compatible ship stat edits from the same baseline. Conflicts block staging. To put the result into the game, use Install to game.'),
    field('Package',el('div',{class:'row'},source,browse(source,true,'Choose a .deadlockmod package'))),
-   el('div',{class:'row'},preview,stage),importStatus,previewList));
+   el('div',{class:'row'},preview,stage),importStatus,previewList),installCard());
 }
 async function loadDll(){const box=$('#tab-dll');if(!state.info.ready){box.replaceChildren(el('div',{class:'card'},el('p',{},'Set the paths in the Settings tab first.')));return}const fld=(id,l,h)=>el('label',{class:'f'},l,el('input',{type:'number',id,step:'any'}),el('span',{class:'orig'},h));
  if(!box.dataset.ok){box.dataset.ok=1;box.replaceChildren(el('div',{class:'card'},el('h3',{},'Current DLL'),el('p',{class:'hint'},'Built-in patch status is reported for the selected DLL. Use the controls below for settings you can change.'),el('pre',{id:'dchk'},'checking...')),
@@ -4839,6 +4873,7 @@ function loadSettings(){const box=$('#tab-settings'),I=state.info;
   row('s_bundles','Default ship-bundle folder','Choose the game’s StreamingAssets folder or another folder of ship bundles. Same-named files in the work copy take priority.',I.bundles,false),
   row('s_dll','Default game DLL file','Choose Assembly-CSharp.dll wherever it is installed. Edited DLL copies go into the work tree under BSG_Data/Managed/.',I.dll,true),
   row('s_backups','Backups folder','Copies of files the editor replaces. Leave empty for a work-backups folder beside the work folder. It must be outside the work folder, which is merged into the game.',I.backups,false),
+  row('s_game','Game folder','Where Install to game puts your files: the folder that holds BSG.exe. Leave empty if the level data folder above is the game’s own.',I.game,false),
   row('s_work','Work folder','Keeps your edits in a merge-ready tree: BSG_Data/ level files, StreamingAssets/ ship bundles, and Managed/Assembly-CSharp.dll. Decrypted scratch files stay in a hidden tool folder.',I.work,false),
   el('div',{class:'row'},el('button',{class:'pri',id:'s_save',onclick:saveSettings},'Save and load'),el('span',{id:'s_msg',class:I.error?'msg-bad':'hint'},I.error||'')),
   el('div',{class:'card'},el('h3',{},'Application'),
@@ -4892,7 +4927,7 @@ async function loadBackups(message){
   status,data.backups.length?el('table',{class:'agreement-table'},el('thead',{},el('tr',{},...['Saved','What','Files',''].map(t=>el('th',{},t)))),body):el('p',{},'No saves to undo yet.'),more,
   el('p',{class:'hint'},'Folder: '+data.folder+(data.other?'. It also has '+data.other+' folder(s) that this editor did not make, or that do not say where their files belong. They are not listed.':''))))}
 async function saveSettings(){const m=$('#s_msg');$('#s_save').disabled=true;m.className='hint';m.textContent='loading the level data (about 15 seconds)...';
- try{state.info=await api('/api/config',{levels:$('#s_levels').value,dll:$('#s_dll').value,bundles:$('#s_bundles').value,work:$('#s_work').value,backups:$('#s_backups').value});await forgetLoaded();m.className='msg-ok';m.textContent='loaded '+state.info.tables+' level file(s) with the ship table.';showTab('ships')}
+ try{state.info=await api('/api/config',{levels:$('#s_levels').value,dll:$('#s_dll').value,bundles:$('#s_bundles').value,work:$('#s_work').value,backups:$('#s_backups').value,game:$('#s_game').value});await forgetLoaded();m.className='msg-ok';m.textContent='loaded '+state.info.tables+' level file(s) with the ship table.';showTab('ships')}
  catch(e){m.className='msg-bad';m.textContent=e.message}$('#s_save').disabled=false}
 async function loadSquadrons(message){
  const box=$('#tab-squadrons');
@@ -5207,7 +5242,8 @@ async function loadFleets(message,open){
  const sets=c=>edits[c.name]?.sets||c.sets;
  const points=ships=>ships.reduce((n,s)=>n+(known.ships[s.ship]?.points||0),0);
  const summary=ships=>{const n={};for(const s of ships){const k=known.ships[s.ship]?.name||'#'+s.ship;n[k]=(n[k]||0)+1}return Object.entries(n).map(([k,v])=>v+' '+k).join(', ')};
- const dirty=()=>data.composers.reduce((n,c)=>n+Object.keys(edits[c.name]?.fleets||{}).length+(edits[c.name]?.sets?1:0)+(edits[c.name]?.difficulty?1:0),0);
+ const dirty=()=>data.composers.reduce((n,c)=>n+Object.keys(edits[c.name]?.fleets||{}).filter(k=>!newFleets(c).includes(k)).length+newFleets(c).length+removedFleets(c).length+(edits[c.name]?.sets?1:0)+(edits[c.name]?.difficulty?1:0),0);
+ const newFleets=c=>edits[c.name]?.added||[],removedFleets=c=>edits[c.name]?.remove||[];
  let chosen=open?.fleet||null;
  function change(name,values){const c=composer(),e=slot().fleets,next={...(e[name]||{}),...values};
   for(const k in next)if(same(next[k],c.fleets[name][k]))delete next[k];
@@ -5219,8 +5255,26 @@ async function loadFleets(message,open){
    if(use.value==='campaign'&&!inSets.has(n)||use.value==='survival'&&!f.survival||use.value==='skirmish'&&!f.skirmish)return false;
    return !text||(n+' '+summary(f.ships)).toLowerCase().includes(text)}).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));
   list.replaceChildren(el('p',{class:'hint'},names.length+' of '+Object.keys(c.fleets).length+' fleets'),...names.map(n=>{const f=current(c,n);
-   return el('button',{class:'sec',style:'display:block;width:100%;text-align:left;margin:0 0 4px;white-space:normal'+(n===chosen?';border-color:var(--accent)':''),onclick:()=>{chosen=n;drawList();drawEditor()}},
-    el('strong',{},n+(edits[c.name]?.fleets[n]?' •':'')),el('br'),el('span',{class:'hint'},points(f.ships)+' points: '+summary(f.ships)))}));
+   return el('button',{class:'sec','data-chosen':n===chosen?'1':null,style:'display:block;width:100%;text-align:left;margin:0 0 4px;white-space:normal'+(n===chosen?';border-color:var(--accent)':''),onclick:()=>{chosen=n;drawList();drawEditor()}},
+    el('strong',{},n+(edits[c.name]?.fleets[n]||newFleets(c).includes(n)?' •':'')),newFleets(c).includes(n)?el('span',{class:'hint'},' new'):c.own.includes(n)?el('span',{class:'hint'},' created by you'):'',el('br'),el('span',{class:'hint'},points(f.ships)+' points: '+summary(f.ships)))}));
+ }
+ // a new fleet joins the loaded fleets right away; saving sends it as new, with later changes merged in
+ function create(like){
+  const c=composer(),name=newName.value.trim();
+  const problem=!name?'Type a name for the new fleet first.':/[\/,]/.test(name)?'A fleet name can’t have / or a comma.':Object.keys(c.fleets).concat(removedFleets(c)).some(n=>n.toLowerCase()===name.toLowerCase())?'There already is a fleet called '+name+'.':like&&!c.fleets[like]?'Choose a fleet to copy first.':'';
+  if(problem){newStatus.className='msg-bad';newStatus.textContent=problem;newName.focus();return}
+  const unused={skirmish:false,survival:false,wave:0,reinforcement:false,disadvantaged:false},first=byName(known.ships).find(([id,x])=>data.loadouts[id]&&!x.craft&&x.faction===1);
+  c.fleets[name]=like?{...copy(current(c,like)),...unused}:{ships:[copy(data.loadouts[first[0]])],suffix:'',tag:0,dlc:[],...unused};
+  (slot().added??=[]).push(name);chosen=name;newName.value='';newStatus.className='hint';newStatus.textContent='';
+  use.value='';search.value='';refresh();drawEditor();drawSets();list.querySelector('[data-chosen]')?.scrollIntoView({block:'nearest'});
+ }
+ function removeFleet(name){
+  const c=composer(),rows=copy(sets(c)),only=rows.find(s=>s.fleets.length===1&&s.fleets[0]===name);
+  if(only){status.className='msg-bad';status.textContent=name+' is the only fleet of set '+only.name+'. Add another fleet to that set first.';return}
+  for(const s of rows)s.fleets=s.fleets.filter(n=>n!==name);
+  const e=slot();if(same(rows,c.sets))delete e.sets;else e.sets=rows;
+  if(newFleets(c).includes(name))e.added=e.added.filter(n=>n!==name);else(e.remove??=[]).push(name);
+  delete e.fleets[name];delete c.fleets[name];chosen=null;refresh();drawEditor();drawSets();
  }
  function choice(table,value,ship,utility,set){
   const info=known.ships[ship],items=byName(known[table]),fits=x=>x.faction===info.faction&&!x.excluded.includes(ship);
@@ -5245,11 +5299,17 @@ async function loadFleets(message,open){
   const adder=shipSelect(null,'Ship to add'),flag=(key,text)=>{const box_=el('input',{type:'checkbox',checked:f[key]});box_.onchange=()=>{change(name,{[key]:box_.checked});drawEditor()};return el('label',{},box_,' '+text)};
   const wave=el('input',{type:'number',min:0,max:999,step:1,value:f.wave,style:'width:5em','aria-label':'Survival wave'});wave.onchange=()=>{if(wave.value!==''&&wave.checkValidity())change(name,{wave:Number(wave.value)})};
   const dlc=el('div',{class:'row'},...Object.entries(data.dlc).filter(([id])=>Number(id)>=0).map(([id,text])=>{const b=el('input',{type:'checkbox',checked:f.dlc.includes(Number(id))});b.onchange=()=>{const now=current(c,name).dlc.filter(x=>x!==Number(id));if(b.checked)now.push(Number(id));change(name,{dlc:now.sort((x,y)=>x-y)})};return el('label',{},b,' '+text)}));
-  const sets_=sets(c).filter(s=>s.fleets.includes(name));
+  const sets_=sets(c).filter(s=>s.fleets.includes(name)),own=c.own.includes(name)||newFleets(c).includes(name);
+  const suffix=el('input',{value:f.suffix,maxLength:40,style:'width:9em','aria-label':'Skirmish menu name ending'});suffix.onchange=()=>{change(name,{suffix:suffix.value.trim()});drawEditor()};
+  const tag=el('select',{'aria-label':'Fleet type'},...Object.entries(data.tags).map(([id,text])=>el('option',{value:id,selected:Number(id)===f.tag},text)));tag.onchange=()=>change(name,{tag:Number(tag.value)});
+  const toSet=el('select',{'aria-label':'Add this fleet to a campaign fleet set'},el('option',{value:''},'Add to campaign fleet set…'),...sets(c).map((s,i)=>s.fleets.includes(name)?'':el('option',{value:i},(i+1)+'. '+s.name+' (from '+s.points+' points)')));
+  toSet.onchange=()=>{const rows=copy(sets(c));rows[Number(toSet.value)].fleets.push(name);if(same(rows,c.sets))delete slot().sets;else slot().sets=rows;refresh();drawEditor();drawSets()};
   editor.replaceChildren(el('div',{class:'card'},el('h3',{},name),el('p',{class:'hint'},points(f.ships)+' fleet points in hulls, '+f.ships.length+' ships. '+(sets_.length?'Used by '+sets_.length+' campaign fleet set'+(sets_.length>1?'s':'')+'.':'Not in a campaign fleet set.')),
+   !sets_.length&&!f.survival&&!f.skirmish&&own?el('p',{class:'msg-bad'},'This fleet will not appear yet. Add it to a campaign fleet set, or tick survival or skirmish below.'):'',
    el('table',{class:'alloc'},el('thead',{},el('tr',{},...['','Ship (points)','Squadrons','Munitions',''].map(h=>el('th',{style:'text-align:left;font-weight:normal'},h)))),el('tbody',{},...rows)),
-   el('div',{class:'row'},adder,el('button',{class:'sec',disabled:ships.length>=data.maxShips,onclick:()=>{ships.push(copy(data.loadouts[adder.value]));put()}},'Add ship'),el('button',{class:'sec',disabled:!edits[c.name]?.fleets[name],onclick:()=>{delete slot().fleets[name];refresh();drawEditor()}},'Undo this fleet')),
-   el('div',{class:'row'},flag('survival','Used in survival'),el('label',{},'Wave ',wave),flag('reinforcement','Arrives as reinforcements'),flag('disadvantaged','Can also spawn at a disadvantage'),flag('skirmish','Offered as a skirmish opponent')),
+   el('div',{class:'row'},adder,el('button',{class:'sec',disabled:ships.length>=data.maxShips,onclick:()=>{ships.push(copy(data.loadouts[adder.value]));put()}},'Add ship'),el('button',{class:'sec',disabled:!edits[c.name]?.fleets[name],onclick:()=>{delete slot().fleets[name];refresh();drawEditor()}},'Undo this fleet'),own?el('button',{class:'sec',onclick:()=>removeFleet(name)},'Remove fleet'):''),
+   el('div',{class:'row'},toSet,el('label',{title:'In the second campaign, a resource mission asks for one of these types and prefers fleets of its set that have it. The first campaign ignores it.'},'Fleet type (second campaign) ',tag)),
+   el('div',{class:'row'},flag('survival','Used in survival'),el('label',{},'Wave ',wave),flag('reinforcement','Arrives as reinforcements'),flag('disadvantaged','Can also spawn at a disadvantage'),flag('skirmish','Offered as a skirmish opponent'),el('label',{title:'The skirmish menu shows the first ship’s name followed by this text.'},'Skirmish name: '+(known.ships[f.ships[0]?.ship]?.name||'first ship')+' ',suffix)),
    el('details',{},el('summary',{},'Needs DLC'),el('p',{class:'hint'},'The fleet is only used when the player owns every ticked DLC.'),dlc)));
  }
  const swapFrom=shipSelect(null,'Replace this ship'),swapTo=shipSelect(null,'With this ship'),every=el('input',{type:'number',min:1,max:99,step:1,value:1,style:'width:4em','aria-label':'Every how many'});
@@ -5276,17 +5336,21 @@ async function loadFleets(message,open){
    return el('tr',{},el('td',{},data.difficulties[d.difficulty]),el('td',{},num('multiplier','Fleet point multiplier',0.01,100,'any')),el('td',{},num('additional','Additional fleets',0,100,1)),el('td',{},num('cap','Fleet cap',0,100,1)),el('td',{},free))}))));
  }
  const save=el('button',{class:'pri',disabled:true,onclick:async()=>{save.disabled=true;status.className='hint';status.textContent='Saving…';
-  const body=Object.fromEntries(Object.entries(edits).filter(([,e])=>Object.keys(e.fleets).length||e.sets||e.difficulty));
+  const body=Object.fromEntries(Object.entries(edits).filter(([,e])=>Object.keys(e.fleets).length||e.added?.length||e.remove?.length||e.sets||e.difficulty).map(([key,e])=>{
+   const c=data.composers.find(x=>x.name===key),added=e.added||[];
+   return [key,{fleets:Object.fromEntries(Object.entries(e.fleets).filter(([n])=>!added.includes(n))),new:Object.fromEntries(added.map(n=>[n,current(c,n)])),remove:e.remove,sets:e.sets,difficulty:e.difficulty}]}));
   try{const r=await api('/api/fleets/save',{edits:body,fresh:$('#fresh').checked});originalsUsed();await loadFleets('Saved. '+r.log.slice(0,8).join(' | ')+(r.log.length>8?' | and '+(r.log.length-8)+' more':'')+(r.backup?' (backup: '+r.backup+')':''),{composer:camp.value,fleet:chosen})}
   catch(e){status.className='msg-bad';status.textContent=e.message;save.disabled=false}}},'Save enemy fleets');
  const discard=el('button',{class:'sec',disabled:true,onclick:()=>loadFleets('',{composer:camp.value,fleet:chosen})},'Discard changes');
+ const newName=el('input',{placeholder:'Name of a new fleet',maxLength:60,'aria-label':'Name of a new fleet'}),newStatus=el('span',{class:'hint','aria-live':'polite'});
+ const creator=el('div',{class:'row'},newName,el('button',{class:'sec',onclick:()=>create(chosen||'-')},'Copy chosen fleet'),el('button',{class:'sec',onclick:()=>create()},'New fleet'),newStatus);
  const redraw=()=>{drawList();drawEditor();drawSets();drawDifficulty()};
  camp.onchange=redraw;use.onchange=drawList;search.oninput=drawList;redraw();
  const differs=data.composers.filter(c=>c.differs.length).map(c=>c.differs.join(', '));
  box.replaceChildren(balanceViews(0),
   el('p',{class:'hint'},'The ships, squadrons and munitions computer fleets bring. A ship you added to the game only appears on the enemy side once it is in one of these fleets. Campaigns use the fleet sets below; survival and skirmish pick fleets by the tick boxes. In a running campaign, fleets already on the map stay as they are and are only topped up from the edited lists.'),
   differs.length?el('p',{class:'msg-bad'},'These level files hold different fleets than the first one: '+differs.join('; ')+'. The values shown come from the first file; a change is written to all.'):'',
-  el('div',{class:'row'},camp,use,search),el('div',{class:'row'},el('label',{},'Replace ',swapFrom),el('label',{},'with ',swapTo),el('label',{},'one in every ',every),swap),
+  el('div',{class:'row'},camp,use,search),creator,el('div',{class:'row'},el('label',{},'Replace ',swapFrom),el('label',{},'with ',swapTo),el('label',{},'one in every ',every),swap),
   el('div',{class:'row'},save,discard,status),
   el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor),
   el('div',{class:'card'},el('h3',{},'Campaign fleet sets'),el('p',{class:'hint'},'When the campaign needs an enemy fleet, it takes the sets the story has reached whose fleet points are within your largest fleet, keeps the ones with the highest points (then the latest mission), and picks one of their fleets at random. Sets can be added but not removed, because saved campaigns refer to them by position.'),setsBox),
@@ -5366,6 +5430,25 @@ function missionStory(info,form,touch){
    if(goals){if(!same(goals,info.objectives))out.objectives=goals;if(Number(least.value)!==info.minRounds)out.minRounds=Number(least.value)}
    return out;
   }};
+}
+/* "Install to game" card: on the Missions, Campaigns and Mods tabs */
+function installCard(){
+ const box=el('div',{class:'card'}),msg=el('span',{class:'hint'}),names=f=>f.map(x=>x.name+(x.state==='new'?' (new)':'')).join(', ');
+ const fill=async()=>{
+  let r;try{r=await api('/api/install',{})}catch(e){box.replaceChildren(el('h3',{},'Install to game'),el('p',{class:'msg-bad'},e.message));return}
+  const run=(path,done)=>async()=>{install.disabled=undo.disabled=true;msg.className='hint';msg.textContent='Working…';
+   try{const o=await api(path,{game:r.game});await fill();msg.className='msg-ok';msg.textContent=done(o)}catch(e){await fill();msg.className='msg-bad';msg.textContent=e.message}};
+  const install=el('button',{class:'pri',disabled:!r.game||r.running||!r.files.length,onclick:()=>{if(confirm('Install '+r.files.length+(r.files.length===1?' file':' files')+' into '+r.game+'? The files it replaces are kept, so you can undo it.'))run('/api/install/run',o=>'Installed '+o.files.length+(o.files.length===1?' file.':' files.')+' Start the game to try it.')()}},'Install to game');
+  const undo=el('button',{class:'sec',disabled:!r.last||r.running,onclick:()=>{if(confirm('Undo the install of '+r.last.time+'? Saved games that use your campaigns, missions or ships may stop working.'))run('/api/install/undo',o=>'The game is back to how it was before the install of '+o.time+'.')()}},'Undo last install');
+  box.replaceChildren(el('h3',{},'Install to game'),
+   el('p',{class:'hint'},'Copies everything you have saved in this editor into the game: missions, campaigns, ships and the rest, because they share files. Save your changes first.'),
+   r.game?el('p',{class:'hint'},'Game: '+r.game):el('p',{class:'msg-bad'},r.why+' You can set it on the Settings tab.'),
+   !r.game?'':r.running?el('div',{class:'row'},el('span',{class:'msg-bad'},'The game is running. Close it first.'),el('button',{class:'sec',onclick:fill},'Check again')):
+    r.files.length?el('details',{},el('summary',{},r.files.length+(r.files.length===1?' file':' files')+' to install'),el('p',{class:'hint'},names(r.files))):el('p',{class:'hint'},r.same?'The game has everything you saved.':'Nothing has been saved yet.'),
+   el('div',{class:'row'},install,undo,el('span',{class:'hint'},r.last?'Last install: '+r.last.time:''),msg),
+   r.sameFolder?el('p',{class:'hint'},'This is also the folder the editor reads the originals from. After an install, “start from the originals” gives you the installed files until you undo it.'):'');
+ };
+ box.append(el('h3',{},'Install to game'),el('p',{class:'hint'},'Comparing with the game…'));fill();return box;
 }
 async function loadMissions(message,open){
  const box=$('#tab-missions');box.replaceChildren(el('p',{class:'hint'},'Loading missions…'));
@@ -5448,7 +5531,7 @@ async function loadMissions(message,open){
   draw();
  }
  search.oninput=camp.onchange=drawList;drawList();
- box.replaceChildren(el('p',{class:'hint'},'The story missions of every campaign: who you fight, what you have to do, what people say, where the mission is on the map, and what it pays. A battle already saved keeps its ships.'),el('div',{class:'row'},camp,search,status),el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor));
+ box.replaceChildren(el('p',{class:'hint'},'The story missions of every campaign: who you fight, what you have to do, what people say, where the mission is on the map, and what it pays. A battle already saved keeps its ships.'),installCard(),el('div',{class:'row'},camp,search,status),el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor));
  if(chosen)await show(chosen);else editor.replaceChildren(el('div',{class:'card'},el('p',{class:'hint'},'Choose a mission on the left.')));
 }
 async function loadCampaigns(message,open){
@@ -5525,7 +5608,7 @@ async function loadCampaigns(message,open){
   drawMissions();drawFleets();
  }
  drawList();
- box.replaceChildren(el('p',{class:'hint'},'Make a campaign of your own. It appears in the game’s New Campaign menu next to the originals, which stay as they are.'),el('div',{class:'row'},status),el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor));
+ box.replaceChildren(el('p',{class:'hint'},'Make a campaign of your own. It appears in the game’s New Campaign menu next to the originals, which stay as they are.'),installCard(),el('div',{class:'row'},status),el('div',{style:'display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap'},list,editor));
  const found=data.campaigns.find(c=>c.type===open);
  if(found){const text=status.textContent;show(found);status.textContent=text}else editor.replaceChildren(el('div',{class:'card'},el('p',{class:'hint'},'Choose a campaign, or make a new one.')));
 }

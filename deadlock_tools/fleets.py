@@ -6,7 +6,8 @@ level85 (72 fleets). Path ids differ per level, so a fleet is identified by comp
 goes into every level that has the fleet. See docs/game/enemy-fleets.md for how the game picks one.
 
 Existing fleets and fleet sets are edited in place. Sets are never removed or reordered, because a saved campaign
-remembers its fleets by position (FleetGroup.FleetTemplateTier / FleetTemplateIndex).
+remembers its fleets by position (FleetGroup.FleetTemplateTier / FleetTemplateIndex). A new fleet is a new object
+under the composer, and only fleets made that way can be removed again.
 """
 import copy
 import json
@@ -20,6 +21,7 @@ MAX_WAVE = 999
 RAIDER_PROTOTYPE = 100                     # the last choice when a slot is filled automatically
 FLAGS = {"skirmish": "AllowInSingeplayerSkirmish", "survival": "UsedInSurvivalMode", "reinforcement": "IsReinforcement",
          "disadvantaged": "DisadvantagedSpawn"}
+MAX_NAME, MAX_SUFFIX = 60, 40
 
 
 def _objects(data):
@@ -56,10 +58,10 @@ class Composer:
         self.pid, _off, _size, self.table = found
         objects = _objects(data)
         owner = struct.unpack_from("<iq", data, objects[self.pid][0])[1]
-        self.name, _t = _game_object(data, objects, owner)
+        self.name, self.transform = _game_object(data, objects, owner)
         used = {ref[1][1] for group in self.table["Fleets"] for ref in group["Fleets"]} - {0}
         fleet_type = objects[next(iter(used))][2]
-        self.pids, self.trees, self.groups = {}, {}, {}
+        self.pids, self.trees, self.groups, self.own = {}, {}, {}, []
         ti = S.typedef_index("FleetBuildData")
         for pid, (off, size, kind) in objects.items():
             if kind != fleet_type:
@@ -68,12 +70,16 @@ class Composer:
             tree = lt.plain(reader.obj(ti))
             if reader.p != size or lt.pack(S, "FleetBuildData", tree) != data[off + lt.HEADER:off + size]:
                 raise ValueError("%s: fleet object %d has an unknown layout" % (file, pid))
-            name, transform = _game_object(data, objects, struct.unpack_from("<iq", data, off)[1])
+            game_object = struct.unpack_from("<iq", data, off)[1]
+            name, transform = _game_object(data, objects, game_object)
             parent = _transform(data, objects, transform)[1]
             group = _game_object(data, objects, _transform(data, objects, parent)[0])[0] if parent in objects else ""
             if name in self.pids:
                 raise ValueError("%s: two fleets are called %s" % (file, name))
             self.pids[name], self.trees[name] = pid, tree
+            # `restructured` numbers a new fleet's three objects in a row; the game's files number them by type
+            if (transform, pid) == (game_object + 1, game_object + 2):
+                self.own.append(name)
             self.groups[name] = "" if group == self.name else group
         self.names = {pid: name for name, pid in self.pids.items()}
 
@@ -83,13 +89,55 @@ class Composer:
                  "fleets": [self.names.get(ref[1][1]) for ref in g["Fleets"]]} for g in self.table["Fleets"]]
         difficulty = [{"difficulty": d["Difficulty"], "multiplier": d["Multiplier"], "additional": d["AdditionalFleets"],
                        "cap": d["FleetCap"], "unlimited": d["AllowUnlimitedFleets"]} for d in self.table["DifficultyInfoList"]]
-        return {"sets": sets, "difficulty": difficulty, "fleets": {name: fleet_view(tree) for name, tree in self.trees.items()}}
+        return {"sets": sets, "difficulty": difficulty, "own": sorted(self.own),
+                "fleets": {name: fleet_view(tree) for name, tree in self.trees.items()}}
+
+    def restructured(self, new, removed):
+        """the level file with fleets added {name: tree} and removed [name]. Each fleet is a GameObject under the
+        composer's own, with a Transform and a FleetBuildData, like the game's fleets."""
+        data, objects = self.data, _objects(self.data)
+
+        def body(pid):
+            off, size, _kind = objects[pid]
+            return data[off:off + size]
+
+        def owner(pid):
+            return struct.unpack_from("<iq", data, objects[pid][0])[1]
+
+        root = body(self.transform)
+        end = 56 + 12 * struct.unpack_from("<i", root, 52)[0]
+        children = [struct.unpack_from("<iq", root, at) for at in range(56, end, 12)]
+        gone, added, free = set(), [], max(objects) + 1
+        for name in removed:
+            fleet = self.pids[name]
+            _name, transform = _game_object(data, objects, owner(fleet))
+            gone |= {owner(fleet), transform, fleet}
+            children.remove((0, transform))
+        like = next(iter(self.pids.values()))
+        like_object = owner(like)
+        like_transform = _game_object(data, objects, like_object)[1]
+        for name, tree in new.items():
+            game_object, transform, fleet = free, free + 1, free + 2
+            free += 3
+            old, raw = body(like_object), name.encode("utf-8")
+            at = 4 + 12 * struct.unpack_from("<i", old)[0]                  # component list; layer, name, tag, active flag
+            behind = at + 4 + ((4 + struct.unpack_from("<i", old, at + 4)[0] + 3) & ~3)
+            added.append((game_object, objects[like_object][2],
+                          struct.pack("<iiqiq", 2, 0, transform, 0, fleet) + old[at:at + 4]
+                          + struct.pack("<i", len(raw)) + raw + b"\0" * (-len(raw) % 4) + old[behind:]))
+            added.append((transform, objects[like_transform][2],
+                          struct.pack("<iq", 0, game_object) + body(like_transform)[12:52] + struct.pack("<iiq", 0, 0, self.transform)))
+            added.append((fleet, objects[like][2],
+                          struct.pack("<iq", 0, game_object) + body(like)[12:lt.HEADER] + lt.pack(self.S, "FleetBuildData", tree)))
+            children.append((0, transform))
+        root = root[:52] + struct.pack("<i", len(children)) + b"".join(struct.pack("<iq", *c) for c in children) + root[end:]
+        return lt.rewrite(data, {self.transform: root}, added, gone)
 
 
 def fleet_view(tree):
     survival = tree["SurvivalInfo"]
     return {"ships": [{"ship": s["ShipType"], "squadrons": list(s["Squadrons"]), "munitions": list(s["Munitions"])} for s in tree["Ships"]],
-            "skirmish": bool(tree["AllowInSingeplayerSkirmish"]), "suffix": tree["FleetNameSuffix"],
+            "skirmish": bool(tree["AllowInSingeplayerSkirmish"]), "suffix": tree["FleetNameSuffix"], "tag": tree["FleetTag"],
             "survival": bool(survival["UsedInSurvivalMode"]), "wave": survival["SurvivalModeWave"],
             "reinforcement": bool(survival["IsReinforcement"]), "disadvantaged": bool(survival["DisadvantagedSpawn"]),
             "dlc": list(tree["DLCsRequired"])}
@@ -150,6 +198,11 @@ def dlc_names(S):
     return {number: DLC_TITLES.get(number, name) for number, name in sd.enum_names(S, S.typedef_index("ELGKEJLKEMM")).items()}
 
 
+def tag_names(S):
+    """{0: "None", 1: "Hacking", ...}: the second campaign's resource missions ask for a fleet with one of these tags"""
+    return sd.enum_names(S, S.typedef_index("BAGKNLCJHDA"))
+
+
 def read(S, levels):
     """[{name, files, sets, difficulty, fleets, groups, differs}] of every composer"""
     out = []
@@ -204,8 +257,8 @@ def check_ships(rows, known, fleet):
     return ships, warnings
 
 
-def _apply_fleet(tree, change, known, name):
-    unknown = set(change) - {"ships", "wave", "dlc", *FLAGS}
+def _apply_fleet(tree, change, known, name, tags):
+    unknown = set(change) - {"ships", "wave", "dlc", "suffix", "tag", *FLAGS}
     if unknown:
         raise ValueError("%s: unknown fleet setting %s" % (name, ", ".join(sorted(unknown))))
     warnings = []
@@ -221,10 +274,49 @@ def _apply_fleet(tree, change, known, name):
             (tree if key == "skirmish" else tree["SurvivalInfo"])[field] = change[key]
     if "dlc" in change:
         tree["DLCsRequired"] = sorted({int(x) for x in change["dlc"]})
+    if "suffix" in change:
+        tree["FleetNameSuffix"] = _text(change["suffix"], MAX_SUFFIX, name + " menu name ending")
+    if "tag" in change:
+        tag = lt.number(change["tag"], "int", 0, 1000, name + " tag")
+        if tag not in tags:
+            raise ValueError("%s: there is no fleet tag %d" % (name, tag))
+        tree["FleetTag"] = tag
     return warnings
 
 
-def _apply_sets(composer, table, sets):
+def _text(value, limit, what):
+    text = str(value).strip()
+    if len(text) > limit or not text.isprintable():
+        raise ValueError("%s must be one line of at most %d characters" % (what, limit))
+    return text
+
+
+def _new_name(name, taken):
+    name = _text(name, MAX_NAME, "a fleet name")
+    if not name or "/" in name or "," in name:
+        raise ValueError("a fleet name needs at least one character and no / or comma")
+    if name.lower() in {n.lower() for n in taken}:
+        raise ValueError("there already is a fleet called %r" % name)
+    return name
+
+
+def _new_tree(template, trees, change, known, name, tags):
+    """(tree, warnings) of a new fleet: a copy of the fleet `like` that is not used anywhere yet, with the settings on top"""
+    change = dict(change)
+    like = change.pop("like", None)
+    if like is not None and like not in trees:
+        raise ValueError("there is no fleet called %r to copy" % like)
+    if like is None and not change.get("ships"):
+        raise ValueError("%s: a new fleet needs ships or a fleet to copy" % name)
+    tree = copy.deepcopy(template if like is None else trees[like])
+    tree.update(AllowInSingeplayerSkirmish=False, ChallengeUnlockLevel=0, SkirmishFleetID=0)
+    tree["SurvivalInfo"] = {"UsedInSurvivalMode": False, "SurvivalModeWave": 0, "IsReinforcement": False, "DisadvantagedSpawn": False}
+    if like is None:
+        tree.update(FleetTag=0, FleetNameSuffix="", DLCsRequired=[])
+    return tree, _apply_fleet(tree, change, known, name, tags)
+
+
+def _apply_sets(composer, pids, table, sets):
     old = table["Fleets"]
     if not isinstance(sets, list) or len(sets) < len(old):
         raise ValueError("fleet sets can be changed or added at the end, not removed: saved campaigns refer to them by position")
@@ -235,9 +327,9 @@ def _apply_sets(composer, table, sets):
             raise ValueError("fleet set %r needs at least one fleet" % name)
         refs = []
         for fleet in row["fleets"]:
-            if fleet not in composer.pids:
+            if fleet not in pids:
                 raise ValueError("%s has no fleet called %r" % (composer.name, fleet))
-            refs.append(("PPtr", (0, composer.pids[fleet])))
+            refs.append(("PPtr", (0, pids[fleet])))
         entry = copy.deepcopy(old[index]) if index < len(old) else copy.deepcopy(old[-1])
         entry.update(name=name, UnlockLevel=lt.number(row["unlock"], "int", 0, 1000, name + " unlock level"),
                      FleetPointRequirement=lt.number(row["points"], "int", 0, 10**7, name + " fleet points"), Fleets=refs)
@@ -270,12 +362,13 @@ def _waves(trees):
 
 
 def apply(S, levels, edits, known=None):
-    """edits: {composer name: {"fleets": {fleet name: {ships, skirmish, survival, wave, reinforcement, disadvantaged, dlc}},
+    """edits: {composer name: {"fleets": {fleet name: {ships, skirmish, survival, wave, reinforcement, disadvantaged, dlc, suffix, tag}},
+    "new": {fleet name: the same settings, and like: a fleet to copy}, "remove": [names of fleets made with "new"],
     "sets": [every set: {name, unlock, points, fleets}], "difficulty": [{difficulty, multiplier, additional, cap, unlimited}]}}
     Returns ({file: new bytes}, log). Every level with the composer is changed the same way."""
     all_composers = composers(S, levels)
     known = known or catalogue(S, levels)
-    out, log = {}, []
+    out, log, tags = {}, [], tag_names(S)
     for name, edit in edits.items():
         if name not in all_composers:
             raise ValueError("no fleet composer called %r (there are: %s)" % (name, ", ".join(all_composers)))
@@ -285,16 +378,38 @@ def apply(S, levels, edits, known=None):
             for fleet, change in (edit.get("fleets") or {}).items():
                 if fleet not in trees:
                     raise ValueError("%s has no fleet called %r" % (name, fleet))
-                warnings += _apply_fleet(trees[fleet], change, known, fleet)
+                warnings += _apply_fleet(trees[fleet], change, known, fleet, tags)
+            new, removed = {}, list(dict.fromkeys(edit.get("remove") or []))
+            for fleet in removed:
+                if fleet not in trees:
+                    raise ValueError("%s has no fleet called %r" % (name, fleet))
+                if fleet not in composer.own:
+                    raise ValueError("%s is one of the game's own fleets; only fleets you created can be removed" % fleet)
+                del trees[fleet]
+            for fleet, change in (edit.get("new") or {}).items():
+                fleet = _new_name(fleet, [*composer.trees, *new])
+                new[fleet], notes = _new_tree(next(iter(composer.trees.values())), composer.trees, change, known, fleet, tags)
+                warnings += notes
+            trees.update(new)
             lost = _waves(composer.trees) - _waves(trees)
             if lost:
                 raise ValueError("survival wave(s) %s would have no enemy fleet that works without DLC" % ", ".join(map(str, sorted(lost))))
+            data, pids = composer.data, composer.pids
+            if new or removed:
+                data = composer.restructured(new, removed)
+                pids = Composer(S, data, composer.file).pids
             if edit.get("sets") is not None:
-                _apply_sets(composer, table, edit["sets"])
+                _apply_sets(composer, pids, table, edit["sets"])
+            in_sets = {ref[1][1] for row in table["Fleets"] for ref in row["Fleets"]}
+            for fleet in removed:
+                if composer.pids[fleet] in in_sets:
+                    raise ValueError("%s is still in a campaign fleet set; take it out of the set first" % fleet)
+            for fleet, tree in new.items():
+                if pids[fleet] not in in_sets and not tree["AllowInSingeplayerSkirmish"] and not tree["SurvivalInfo"]["UsedInSurvivalMode"]:
+                    warnings.append("%s will not appear yet: put it in a campaign fleet set, or use it in survival or skirmish" % fleet)
             if edit.get("difficulty"):
                 _apply_difficulty(table, edit["difficulty"])
-            data, files_log = composer.data, []
-            changed = {composer.pids[n]: t for n, t in trees.items() if t != composer.trees[n]}
+            changed = {pids[n]: t for n, t in trees.items() if n not in new and t != composer.trees[n]}
             if changed:
                 data = lt.replace(S, data, "FleetBuildData", changed, composer.file)
             if table != composer.table:
@@ -303,6 +418,8 @@ def apply(S, levels, edits, known=None):
                 continue
             out[composer.file] = data
             after = Composer(S, data, composer.file).content()
+            if after["fleets"] != {n: fleet_view(t) for n, t in trees.items()} or not set(new) <= set(after["own"]):
+                raise ValueError("%s: the edited fleets did not read back; nothing was written" % composer.file)
             files_log = _describe(name, before, after, known) + ["note: " + w for w in dict.fromkeys(warnings)]
             log += [line for line in files_log if line not in log]
     if out:
@@ -319,9 +436,12 @@ def ships_text(ships, known):
 
 
 def _describe(composer, before, after, known):
-    lines = []
+    lines = ["removed fleet %s" % name for name in before["fleets"] if name not in after["fleets"]]
     for name, fleet in after["fleets"].items():
-        old = before["fleets"][name]
+        old = before["fleets"].get(name)
+        if old is None:
+            lines.append("new fleet %s: %s" % (name, ships_text(fleet["ships"], known)))
+            continue
         if fleet["ships"] != old["ships"]:
             lines.append("%s: %s -> %s" % (name, ships_text(old["ships"], known), ships_text(fleet["ships"], known))
                          if ships_text(old["ships"], known) != ships_text(fleet["ships"], known) else "%s: loadout changed" % name)
@@ -416,45 +536,100 @@ def _flag(value):
     raise ValueError("expected yes or no, got %r" % value)
 
 
-def _fleet_edits(view, known, args):
+def _settings(composer, name, ships, known, tags, args):
+    """({fleet setting: value}, the composer's sets with the fleet added, or None) from SETTING VALUE pairs"""
+    change, sets, rest, old = {}, None, list(args), ships
+    ships = copy.deepcopy(ships)
+    while rest:
+        word = rest.pop(0).lower()
+        if not rest:
+            raise ValueError("%s needs a value" % word)
+        value = rest.pop(0)
+        if word == "ships":
+            ships = [_parse_ship(x, known) for x in value.split(";") if x.strip()]
+        elif word == "add":
+            ships.append(_parse_ship(value, known))
+        elif word == "remove":
+            index = int(value) if value.isdigit() else 0
+            if not 1 <= index <= len(ships):
+                raise ValueError("remove takes a ship number from 1 to %d" % len(ships))
+            del ships[index - 1]
+        elif word in ("wave", "suffix"):
+            change[word] = value
+        elif word == "tag":
+            change["tag"] = next((i for i, tag in tags.items() if value.lower() in (tag.lower(), str(i))), None)
+            if change["tag"] is None:
+                raise ValueError("fleet tags: " + ", ".join(tags.values()))
+        elif word == "dlc":
+            change["dlc"] = [] if value in ("-", "none") else [int(x) for x in value.split(",")]
+        elif word == "sets":
+            sets = sets or copy.deepcopy(composer["sets"])
+            for number in value.split(","):
+                index = int(number) - 1 if number.strip().isdigit() else -1
+                if not 0 <= index < len(sets):
+                    raise ValueError("%s has sets 1 to %d" % (composer["name"], len(sets)))
+                if name not in sets[index]["fleets"]:
+                    sets[index]["fleets"].append(name)
+        elif word in FLAGS:
+            change[word] = _flag(value)
+        else:
+            raise ValueError("unknown fleet setting %r" % word)
+    if ships != old:
+        change["ships"] = ships
+    return change, sets
+
+
+def _fleet_edits(view, known, tags, args):
     edits = {}
     for composer, name in _find_fleet(view, args[0]):
-        fleet, change, rest = composer["fleets"][name], {}, list(args[1:])
-        ships = copy.deepcopy(fleet["ships"])
-        while rest:
-            word = rest.pop(0).lower()
-            if not rest:
-                raise ValueError("%s needs a value" % word)
-            value = rest.pop(0)
-            if word == "ships":
-                ships = [_parse_ship(x, known) for x in value.split(";") if x.strip()]
-            elif word == "add":
-                ships.append(_parse_ship(value, known))
-            elif word == "remove":
-                index = int(value) if value.isdigit() else 0
-                if not 1 <= index <= len(ships):
-                    raise ValueError("remove takes a ship number from 1 to %d" % len(ships))
-                del ships[index - 1]
-            elif word == "wave":
-                change["wave"] = value
-            elif word == "dlc":
-                change["dlc"] = [] if value in ("-", "none") else [int(x) for x in value.split(",")]
-            elif word in FLAGS:
-                change[word] = _flag(value)
-            else:
-                raise ValueError("unknown fleet setting %r" % word)
-        if ships != fleet["ships"]:
-            change["ships"] = ships
-        edits.setdefault(composer["name"], {"fleets": {}})["fleets"][name] = change
+        change, sets = _settings(composer, name, composer["fleets"][name]["ships"], known, tags, args[1:])
+        edits[composer["name"]] = {"fleets": {name: change}, "sets": sets}
+    return edits
+
+
+def _find_composer(view, name, example):
+    composer = next((c for c in view if c["name"].lower() == name.lower()), None)
+    if composer is None:
+        raise ValueError("name the composer too, e.g. %s/%s (there are: %s)" % (view[0]["name"], example, ", ".join(c["name"] for c in view)))
+    return composer
+
+
+def _new_fleet_edits(view, known, tags, args):
+    """COMPOSER/NAME [like FLEET] SETTING VALUE ..."""
+    composer_name, _sep, name = args[0].partition("/")
+    composer = _find_composer(view, composer_name, "My fleet")
+    name, rest, like, ships = _new_name(name, composer["fleets"]), list(args[1:]), None, []
+    if rest[0].lower() == "like":
+        if len(rest) < 2:
+            raise ValueError("like needs a fleet name")
+        like = next((n for n in composer["fleets"] if n.lower() == rest[1].lower()), None)
+        if like is None:
+            raise ValueError("%s has no fleet called %r (shipdb enemyfleets lists them)" % (composer["name"], rest[1]))
+        ships, rest = composer["fleets"][like]["ships"], rest[2:]
+    change, sets = _settings(composer, name, ships, known, tags, rest)
+    return {composer["name"]: {"new": {name: {**change, "like": like}}, "sets": sets}}
+
+
+def _remove_fleet_edits(view, args):
+    """take the fleet out of its sets and remove it"""
+    if len(args) != 1:
+        raise ValueError("removeenemyfleet takes one fleet")
+    hits = _find_fleet(view, args[0])
+    hits = [hit for hit in hits if hit[1] in hit[0]["own"]] or hits         # the other campaign may have a stock fleet of that name
+    edits = {}
+    for composer, name in hits:
+        sets = [{**row, "fleets": [n for n in row["fleets"] if n != name]} for row in composer["sets"]]
+        empty = [row["name"] for row in sets if not row["fleets"]]
+        if empty and name in composer["own"]:
+            raise ValueError("%s is the only fleet of set %s; add another fleet to that set first" % (name, ", ".join(empty)))
+        edits[composer["name"]] = {"remove": [name], "sets": sets if sets != composer["sets"] else None}
     return edits
 
 
 def _set_edits(view, args):
     """COMPOSER/NUMBER field value ...  or  COMPOSER/new name ..."""
     composer_name, _sep, number = args[0].rpartition("/")
-    composer = next((c for c in view if c["name"].lower() == composer_name.lower()), None)
-    if composer is None:
-        raise ValueError("give the set as COMPOSER/NUMBER, e.g. %s/1" % view[0]["name"])
+    composer = _find_composer(view, composer_name, "1")
     sets = copy.deepcopy(composer["sets"])
     if number.lower() == "new":
         sets.append({"name": "New set", "unlock": 1, "points": 0, "fleets": []})
@@ -494,6 +669,9 @@ def _difficulty_edits(view, S, args):
 def cli(a):
     """enemyfleets [TEXT] [--json]
     setenemyfleet FLEET [ships "SHIP:SQUADRONS:MUNITIONS;..."] [add SHIP[:..[:..]]] [remove N] [wave N] [survival|reinforcement|disadvantaged|skirmish yes|no] [dlc IDS|none]
+                  [suffix TEXT] [tag None|Hacking|Gunship|Carrier|Cruiser|Basestar] [sets N,N]
+    newenemyfleet COMPOSER/NAME [like FLEET] [the settings of setenemyfleet]
+    removeenemyfleet FLEET
     swapenemyship OLD NEW [TEXT] [EVERY]
     setenemyset COMPOSER/NUMBER|COMPOSER/new [name ..] [unlock N] [points N] [fleets A,B]
     setenemydifficulty Easy|Normal|.. [multiplier F] [additional N] [cap N] [unlimited yes|no]"""
@@ -504,11 +682,15 @@ def cli(a):
         if a.cmd == "enemyfleets":
             _show(view, known, " ".join(args), a.json)
             return
-        needed = {"setenemyfleet": 3, "swapenemyship": 2, "setenemyset": 3, "setenemydifficulty": 3}[a.cmd]
+        needed = {"setenemyfleet": 3, "newenemyfleet": 3, "removeenemyfleet": 1, "swapenemyship": 2, "setenemyset": 3, "setenemydifficulty": 3}[a.cmd]
         if len(args) < needed:
             raise ValueError("usage: shipdb " + cli.__doc__)
         if a.cmd == "setenemyfleet":
-            edits = _fleet_edits(view, known, args)
+            edits = _fleet_edits(view, known, tag_names(S), args)
+        elif a.cmd == "newenemyfleet":
+            edits = _new_fleet_edits(view, known, tag_names(S), args)
+        elif a.cmd == "removeenemyfleet":
+            edits = _remove_fleet_edits(view, args)
         elif a.cmd == "swapenemyship":
             every = int(args.pop()) if len(args) > 3 else 1
             if every < 1:
@@ -539,5 +721,5 @@ def _show(view, known, text, as_json):
         for name, fleet in composer["fleets"].items():
             if text.lower() not in (composer["name"] + "/" + name).lower():
                 continue
-            use = (["survival %s %d" % ("reinforcement" if fleet["reinforcement"] else "wave", fleet["wave"])] if fleet["survival"] else []) + (["skirmish"] if fleet["skirmish"] else [])
+            use = (["survival %s %d" % ("reinforcement" if fleet["reinforcement"] else "wave", fleet["wave"])] if fleet["survival"] else []) + (["skirmish"] if fleet["skirmish"] else []) + (["created"] if name in composer["own"] else [])
             print("  fleet %-34s %6d points  %-26s %s" % (name, points(fleet["ships"], known), " + ".join(use), ships_text(fleet["ships"], known)))

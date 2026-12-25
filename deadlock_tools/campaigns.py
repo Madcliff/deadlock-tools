@@ -17,6 +17,7 @@ import copy
 import struct
 
 from deadlock_tools import fleets, level_tables as lt, missions as mis, shipdb as sd
+from deadlock_tools.level_tables import rewrite
 
 MENU_LEVELS = ("level3", "level97")
 FIRST_OWN = 6                            # campaign types 0 to 5 are the game's
@@ -40,37 +41,6 @@ ACTION = "CampaignAction"
 
 
 # --------------------------------------------------------------------------- level files
-def rewrite(data, changed=(), added=(), removed=()):
-    """a level file with objects changed {path id: bytes}, added [(path id, type index, bytes)] and removed {path id}.
-
-    The object table is written again and the objects are laid out in their old order, each on 8 bytes, as Unity does."""
-    changed, removed = dict(changed), set(removed)
-    _meta, _size, _version, start = struct.unpack_from(">IIII", data)
-    objects, count_at = sd.read_objects(data, with_count_offset=True)
-    rows = [(pid, struct.unpack_from("<i", data, row + 16)[0], changed.get(pid, data[off:off + size]), off)
-            for pid, off, size, _cid, row in objects if pid not in removed]
-    rows += [(pid, kind, body, len(data) + n) for n, (pid, kind, body) in enumerate(added)]
-    if len({row[0] for row in rows}) != len(rows):
-        raise ValueError("an object id is used twice")
-    table_end = objects[-1][4] + 20
-    head = bytearray(data[:count_at]) + struct.pack("<i", len(rows))
-    head += b"\0" * (-len(head) % 4)
-    body, offsets = bytearray(), {}
-    for pid, _kind, content, _off in sorted(rows, key=lambda row: row[3]):
-        body += b"\0" * (-len(body) % 8)
-        offsets[pid] = len(body)
-        body += content
-    for pid, kind, content, _off in sorted(rows):
-        head += struct.pack("<qIIi", pid, offsets[pid], len(content), kind)
-    head += data[table_end:20 + struct.unpack_from(">I", data)[0]]
-    meta = len(head) - 20
-    new_start = max((len(head) + 15) & ~15, 4096)
-    head += b"\0" * (new_start - len(head))
-    struct.pack_into(">II", head, 0, meta, len(head) + len(body))
-    struct.pack_into(">I", head, 12, new_start)
-    return bytes(head + body)
-
-
 def _string(text):
     raw = text.encode("utf-8")
     return struct.pack("<i", len(raw)) + raw + b"\0" * (-len(raw) % 4)

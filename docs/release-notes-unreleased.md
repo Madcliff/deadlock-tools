@@ -1,5 +1,12 @@
 # Unreleased changes
 
+## Install to game
+
+- New **Install to game** button on the Missions, Campaigns and Mods tabs, and a matching `install` command. It copies everything you saved into the game, so you no longer copy files by hand.
+- **Undo last install** puts the replaced files back and removes the new ones.
+- It won't install while the game is running, and puts the game back if a copy fails.
+- New **Game folder** setting, for when the editor reads its originals from somewhere else.
+
 ## Backups
 
 - New **Backups** tab, and a matching `backups` command, to undo saves. **Undo this save** puts the files of one save back as they were before it. **Undo this and newer** takes the whole work folder back to before that save. The editor shows what will change and asks first, and a restore can be undone the same way.
@@ -11,3 +18,10 @@
 - The Missions tab and the `missions` command can now edit the **dialogue**: the briefing, what each conversation says, who says it and when it plays. You can add conversations too. New lines have no voice recording and need subtitles. Not yet tried in the running game.
 - They can also edit the **objectives** of missions 1 to 26 and 28, and of copies of them: texts, what winning or losing each one leads to, time limits and targets. You can add objectives of four kinds. The other missions run scripts. Not yet tried in the running game.
 - The enemy fleet pages show DLC names as the game's menu does, such as Ghost Fleet.
+
+## Enemy fleets
+
+- **New enemy fleets.** Game balance → Enemy fleets can now create fleets: name one and choose **Copy chosen fleet** or
+  **New fleet**, pick its ships, then add it to a campaign fleet set or tick survival or skirmish. Fleets you created can be
+  removed again. Command line: `shipdb newenemyfleet` and `removeenemyfleet`. Not yet tried in the running game.
+- Every fleet's skirmish name ending and its type (used by second-campaign resource missions) can be changed.

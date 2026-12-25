@@ -16,6 +16,16 @@ python -m deadlock_tools gui --no-browser
 - Bundle edits read the selected path or bundle name. Keep related prefab edits in a single invocation when rebuilding from the same source.
 - Relative paths supplied on the command line are resolved from your working directory. Relative settings-file paths resolve from the project directory or the directory containing the single-file build.
 
+### Install to game
+
+| Command | Effect |
+|---|---|
+| `install --check [--json]` | List the work folder's files that are new or different in the game. |
+| `install` | Copy them into the game and keep what they replace. All or nothing. |
+| `install --undo` | Put back what the last install replaced. Repeat for the one before. |
+
+The game folder is `--game PATH`, else `game` in `deadlock.json` (`config --game PATH`), else the game that holds `levels`. It must contain `BSG.exe` and `BSG_Data`. See [Install, verify, and roll back](workflows.md#install-verify-and-roll-back).
+
 On Linux, `gui --install-launcher` adds Deadlock Tools to the application menu and writes a clickable
 `Deadlock Tools.desktop` beside the `.pyz`. `gui --reuse` opens the editor that is already running from the same build,
 or starts one. Running `deadlock.pyz` without arguments and without a terminal does the same as `gui --reuse`.
@@ -57,7 +67,9 @@ Run `python -m deadlock_tools shipdb COMMAND [ARGS]`. Provide `--levels` with th
 | `addmunition DONOR "New name" [--display-name T] [--heading T] [--description T] [--munition-id N] [--no-research]` | New munition type: copies the donor's missile prefab (new `missileType`), its munition and icon table rows (six levels), its `MissileFactory` entry, optionally its research entries and new text, and adds a munition enum member to the DLL (output `dll` folder). Edit its stats with `setmunition`. See [docs/game/munitions.md](game/munitions.md). |
 | `jamming` / `setjamming global\|squadron ID\|ship ID speed=.. evade=.. accuracy=..` | Show or set jamming penalties: `global` edits `DataTables.JammingPenalty` in level5/85/9; `squadron` / `ship` writes a per-jammer override to `deadlock-jamming.txt` in the output bundles folder (value `-` = back to global; needs the custom-module DLL's CustomJamming). |
 | `enemyfleets [TEXT] [--json]` | List the computer's fleets, fleet sets and difficulty rows whose name contains `TEXT`. See [game/enemy-fleets.md](game/enemy-fleets.md). |
-| `setenemyfleet FLEET SETTING VALUE ...` | Change a fleet (name, or `COMPOSER/NAME` when both campaigns have it). Settings: `ships "SHIP:SQUADRONS:MUNITIONS;..."` (replaces the list), `add "SHIP[:SQUADRONS[:MUNITIONS]]"` (empty slots are filled with something that fits), `remove N`, `wave N`, `survival`, `reinforcement`, `disadvantaged`, `skirmish` (`yes`/`no`), `dlc IDS\|none`. |
+| `setenemyfleet FLEET SETTING VALUE ...` | Change a fleet (name, or `COMPOSER/NAME` when both campaigns have it). Settings: `ships "SHIP:SQUADRONS:MUNITIONS;..."` (replaces the list), `add "SHIP[:SQUADRONS[:MUNITIONS]]"` (empty slots are filled with something that fits), `remove N`, `wave N`, `survival`, `reinforcement`, `disadvantaged`, `skirmish` (`yes`/`no`), `dlc IDS\|none`, `suffix TEXT` (the skirmish menu shows the first ship's name and this text), `tag None\|Hacking\|Gunship\|Carrier\|Cruiser\|Basestar` (fleet type, second campaign), `sets N,N` (also add the fleet to these campaign fleet sets). |
+| `newenemyfleet COMPOSER/NAME [like FLEET] SETTING VALUE ...` | Create a fleet, with the settings of `setenemyfleet`. `like` copies a fleet's ships, type, suffix and DLC; without it, give `ships`. The fleet appears nowhere until it is in a set, or used in survival or skirmish. Example: `newenemyfleet "CylonFleetComposer/Medusa Pack" ships "Cylon Medusa;Cylon Medusa" skirmish yes suffix Pack sets 3`. |
+| `removeenemyfleet FLEET` | Take a fleet made with `newenemyfleet` out of its sets and remove it. The game's own fleets can't be removed. |
 | `swapenemyship OLD NEW [TEXT] [EVERY]` | Replace a ship type in every fleet whose name contains `TEXT` (`""` = all), or only one in every `EVERY`. |
 | `setenemyset COMPOSER/NUMBER\|COMPOSER/new [name ..] [unlock N] [points N] [fleets A,B]` | Change or add a campaign fleet set. |
 | `setenemydifficulty Easy\|Normal\|Hard\|ExtraHard [multiplier F] [additional N] [cap N] [unlimited yes\|no]` | Campaign fleet counts per difficulty, in both campaigns. |
