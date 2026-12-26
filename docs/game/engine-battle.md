@@ -178,7 +178,7 @@ The destroy score uses distance, size and damage already dealt. Support ships sc
 Each mission scene has one `Scenario`: enemies and the round they appear, neutral ships, voice bundle, conversations, sun and planets. `ObjectivesAgent` runs two systems side by side:
 
 - **Objective list**, the older system: a chain of `MissionObjective` records with success, failure and concurrent links and round limits.
-- **FlowCanvas graph**, used by the later DLC missions: nodes that wait for events and call actions. [engine-scenes.md](engine-scenes.md) shows which missions have one.
+- **FlowCanvas graph**, used by the later DLC missions: nodes that wait for events and call actions. See [mission-scripts.md](mission-scripts.md). [engine-scenes.md](engine-scenes.md) shows which missions have one.
 
 Some missions add a script that extends `StoryMissionBase`. How dialogue and the objective list work in detail, and what the editor changes: [mission-story.md](mission-story.md).
 

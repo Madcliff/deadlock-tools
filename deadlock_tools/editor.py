@@ -1030,7 +1030,7 @@ class Project:
         return mis.Folders(folders), managed, game_data
 
     def missions(self, body):
-        """Missions page: every story mission, or one mission with its enemy ships, dialogue and objectives"""
+        """Missions page: every story mission, or one mission with its enemy ships, dialogue, objectives and script"""
         from deadlock_tools import missions as mis
         files, _managed, _game = self._mission_files(bool(body.get("fresh")))
         names = {s["id"]: s["name"] for s in self.view(bool(body.get("fresh"))).ships}
@@ -1041,7 +1041,7 @@ class Project:
                                                          for t, where in sorted(found.items(), key=lambda row: names.get(row[0], "~"))]}
 
     def save_mission(self, body):
-        """change a mission's enemy ships, location, rewards, dialogue and objectives"""
+        """change a mission's enemy ships, location, rewards, dialogue, objectives and script"""
         from deadlock_tools import missions as mis
         with self.lock:
             files, managed, game_data = self._mission_files(bool(body.get("fresh")))
@@ -5320,6 +5320,98 @@ async function loadFleets(message,open){
   el('div',{class:'card'},el('h3',{},'Campaign fleet sets'),el('p',{class:'hint'},'When the campaign needs an enemy fleet, it takes the sets the story has reached whose fleet points are within your largest fleet, keeps the ones with the highest points (then the latest mission), and picks one of their fleets at random. Sets can be added but not removed, because saved campaigns refer to them by position.'),setsBox),
   el('div',{class:'card'},el('h3',{},'Fleets by difficulty'),el('p',{class:'hint'},'Campaign only. The multiplier is applied to your largest fleet’s points before a set is chosen.'),diffBox));
 }
+/* the Script card: the graph that runs a mission's objectives, as a map of steps. data: the "script" of the mission's story, talks: () => the conversations as edited now */
+function missionScript(data,form,touch,talks){
+ const kinds=form.steps,steps=JSON.parse(JSON.stringify(data.steps)),names={...data.names};for(const rows of Object.values(data.objects))for(const r of rows)names[r.id]=r.name;
+ const W=184,H=46,groupName={trigger:'Starts',wait:'Waits',action:'Does',flow:'Flow'},colour={trigger:'var(--ok)',wait:'var(--accent)',action:'var(--ink)',flow:'var(--muted)'};
+ const svg=(t,a,...kids)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',t);for(const k in a)e.setAttribute(k,a[k]);e.append(...kids);return e};
+ const kind=s=>kinds[s.kind]||{label:s.kind,group:'flow',ins:[],outs:[],fields:[],help:''},by=key=>steps.find(s=>s.key===key),number=s=>steps.indexOf(s)+1;
+ const count=(s,key)=>key?Array.from({length:s.values[key]},(_,i)=>String(i)):[],ins=s=>[...count(s,kind(s).insBy),...kind(s).ins],outs=s=>[...count(s,kind(s).outsBy),...kind(s).outs];
+ const live=(s,f)=>!f.only||s.values[f.only[0]]===f.only[1],cut=(t,n)=>t.length>n?t.slice(0,n-1)+'…':t,portName=p=>[' ','In','Out'].includes(p)?'':p;
+ const rounds=t=>t%120?t+' ticks':t/120+(t===120?' round':' rounds');
+ function brief(s){
+  const out=[];for(const f of kind(s).fields){const v=s.values[f.key];if(!live(s,f)||['raw','bool','words','people','numbers'].includes(f.type))continue;
+   if(['ship','asset','object','place','other'].includes(f.type))out.push(names[v]||'nothing chosen');else if(f.type==='assets'||f.type==='places')out.push(v.map(x=>names[x]).join(', ')||'nothing chosen');
+   else if(f.type==='text')out.unshift(v||'no text yet');else if(f.type==='talk')out.push(talks()[v]?.name||'nothing chosen');else if(f.type==='choice')out.push(f.options.find(o=>o[0]===v)?.[1]||'nothing chosen');
+   else if(f.key==='TicksToWait')out.push(rounds(v));else if(f.key==='RoundNo')out.push('round '+v);else if(f.key==='rounds')out.push(v<0?'without end':v+' rounds');else if(f.key==='HullThreshold')out.push(v+' hull')}
+  return out.join(', ')||s.note||''}
+ const title=s=>number(s)+'. '+kind(s).label,full=s=>title(s)+(brief(s)?': '+brief(s):'');
+ let chosen=steps[0]?.key,view={x:steps[0]?.x-60||0,y:(steps[0]?.y||0)-230,w:1300},fresh=0;
+ const map=svg('svg',{role:'group','aria-label':'Map of the script',style:'width:100%;height:470px;border:1px solid var(--line);border-radius:6px;background:var(--bg);touch-action:none;cursor:grab;user-select:none'}),panel=el('div',{}),jump=el('select',{'aria-label':'Step',style:'max-width:34em'});
+ const ratio=()=>470/(map.clientWidth||900),frame=()=>map.setAttribute('viewBox',[view.x,view.y,view.w,view.w*ratio()].join(' '));
+ const zoom=(by,at)=>{const w=Math.max(500,Math.min(16000,view.w*by)),c=at||{x:view.x+view.w/2,y:view.y+view.w*ratio()/2},k=w/view.w;view={x:c.x-(c.x-view.x)*k,y:c.y-(c.y-view.y)*k,w};frame()};
+ const centre=s=>{view.x=s.x+W/2-view.w/2;view.y=s.y+H/2-view.w*ratio()/2;frame()};
+ const whole=()=>{const xs=steps.map(s=>s.x),ys=steps.map(s=>s.y),x=Math.min(...xs)-40,y=Math.min(...ys)-40,w=Math.max(...xs)+W+40-x,h=Math.max(...ys)+H+40-y;view={x,y,w:Math.max(w,h/ratio(),500)};view.y-=(view.w*ratio()-h)/2;frame()};
+ const point=e=>new DOMPoint(e.clientX,e.clientY).matrixTransform(map.getScreenCTM().inverse());
+ map.onwheel=e=>{if(e.ctrlKey||e.metaKey){e.preventDefault();zoom(e.deltaY>0?1.2:1/1.2,point(e))}};
+ map.onpointerdown=e=>{if(e.button)return;const from=point(e);map.setPointerCapture(e.pointerId);map.onpointermove=m=>{const p=point(m);view.x+=from.x-p.x;view.y+=from.y-p.y;frame()};map.onpointerup=map.onpointercancel=()=>map.onpointermove=null};
+ const change=()=>{touch();draw()},select=(key,move)=>{chosen=key;draw();if(move)centre(by(key))};
+ function drawMap(){
+  const exit=(s,p)=>{const all=outs(s);return {x:s.x+W,y:s.y+H*(all.indexOf(p)+1)/(all.length+1)}},entry=(s,p)=>{const all=ins(s);return {x:s.x,y:s.y+H*(all.indexOf(p)+1)/(all.length+1)}};
+  const lines=steps.flatMap(s=>Object.entries(s.outs).map(([p,to])=>{const t=by(to[0]);if(!t)return '';const a=exit(s,p),b=entry(t,to[1]),bend=Math.max(40,Math.abs(b.x-a.x)/2),on=s.key===chosen||t.key===chosen;
+   return svg('g',{},svg('path',{d:`M${a.x} ${a.y}C${a.x+bend} ${a.y} ${b.x-bend} ${b.y} ${b.x} ${b.y}`,fill:'none',stroke:on?'var(--accent)':'var(--muted)','stroke-width':on?3:1.5,'stroke-opacity':on?1:.7}),
+    svg('circle',{cx:b.x,cy:b.y,r:3.5,fill:on?'var(--accent)':'var(--muted)'}),outs(s).length>1&&!kind(s).outsBy&&portName(p)?svg('text',{x:a.x+6,y:a.y-4,'font-size':11,fill:'var(--muted)'},document.createTextNode(p)):'')}));
+  const frames=data.groups.map(g=>svg('g',{},svg('rect',{x:g.x,y:g.y,width:Math.max(0,g.width),height:Math.max(0,g.height),rx:8,fill:'var(--panel)','fill-opacity':.6,stroke:'var(--line)'}),svg('text',{x:g.x+8,y:g.y-6,'font-size':16,fill:'var(--muted)'},document.createTextNode(g.name))));
+  map.replaceChildren(...frames,...lines,...steps.map(s=>{const on=s.key===chosen,k=kind(s);
+   const g=svg('g',{transform:`translate(${s.x} ${s.y})`,style:'cursor:pointer',tabindex:0,role:'button','aria-label':'Step '+full(s),'aria-pressed':on},svg('title',{},document.createTextNode(full(s)+(s.note?'\nNote: '+s.note:''))),
+    svg('rect',{width:W,height:H,rx:6,fill:'var(--panel)',stroke:on?'var(--accent)':'var(--line)','stroke-width':on?3:1.5}),svg('rect',{width:6,height:H,rx:3,fill:colour[k.group]}),
+    svg('text',{x:13,y:19,'font-size':12.5,'font-weight':600,fill:'var(--ink)'},document.createTextNode(cut(title(s),26))),svg('text',{x:13,y:36,'font-size':11.5,fill:'var(--muted)'},document.createTextNode(cut(brief(s),29))));
+   g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select(s.key)}};
+   g.onpointerdown=e=>{if(e.button)return;e.stopPropagation();e.preventDefault();const from=point(e),x=s.x,y=s.y;let moved=false;g.setPointerCapture(e.pointerId);
+    g.onpointermove=m=>{const p=point(m);if(!moved&&Math.hypot(p.x-from.x,p.y-from.y)<view.w/200)return;moved=true;s.x=Math.round(x+p.x-from.x);s.y=Math.round(y+p.y-from.y);g.setAttribute('transform',`translate(${s.x} ${s.y})`)};
+    g.onpointerup=g.onpointercancel=()=>{g.onpointermove=null;chosen=s.key;moved?change():draw()}};
+   return g}).filter(Boolean));frame()}
+ const pick=(options,value,label,set,off)=>{const i=el('select',{'aria-label':label,disabled:!!off,style:'max-width:30em'},...options.map(([v,t])=>el('option',{value:String(v),selected:String(v)===String(value)},t)));i.onchange=()=>{set(options.find(o=>String(o[0])===i.value)[0]);change()};return i};
+ const button=(text,label,onclick,off,why)=>el('button',{class:'sec','aria-label':label,disabled:!!off,title:why||'',onclick},text);
+ const firstIn=s=>ins(s).includes(' ')?' ':ins(s).includes('In')?'In':ins(s)[0];
+ function add(kindId,x,y){const s={key:'new'+ ++fresh,kind:kindId,note:'',x:Math.round(x),y:Math.round(y),outs:{},values:JSON.parse(JSON.stringify(Object.fromEntries(kinds[kindId].fields.map(f=>[f.key,f.default]))))};if('_portCount' in s.values)s.values._portCount=2;steps.push(s);return s}
+ function insert(s,port,kindId){const next=s.outs[port],n=add(kindId,s.x+W+50,s.y+(next?70:0));s.outs[port]=[n.key,firstIn(n)];if(next&&outs(n).length)n.outs[outs(n)[0]]=next;chosen=n.key;change();centre(n)}
+ function branch(s,port,kindId){                       // do something besides what this output does now
+  let split=by(s.outs[port][0]);if(split.kind!=='FlowCanvas.Nodes.Split'){const next=s.outs[port];split=add('FlowCanvas.Nodes.Split',s.x+W+20,s.y+65);s.outs[port]=[split.key,'In'];split.outs[0]=next}
+  let free=outs(split).find(p=>!split.outs[p]);if(!free){if(split.values._portCount>=form.branches){alert('A step can start at most '+form.branches+' branches.');return}free=String(split.values._portCount++)}insert(split,free,kindId)}
+ function remove(s){const next=Object.values(s.outs)[0]||null;if(new Set(Object.values(s.outs).map(to=>to[0])).size>1&&!confirm('This step leads to several others. Only the first stays linked: '+full(by(next[0]))+'. Remove it?'))return;steps.splice(steps.indexOf(s),1);let back=null;
+  for(const o of steps){for(const p in o.outs)if(o.outs[p][0]===s.key){back=back||o;if(next&&next[0]!==s.key&&next[0]!==o.key)o.outs[p]=next;else delete o.outs[p]}if(o.values.counter===s.key)o.values.counter=null}
+  chosen=(back||steps[0]).key;change()}
+ function field(s,f){
+  const v=s.values[f.key],label=f.label+' of step '+number(s),set=x=>{s.values[f.key]=x},wrap=(...i)=>el('label',{},f.label+' ',...i);
+  const objects=(type,cur)=>[...(cur&&!data.objects[type].some(o=>o.id===cur)?[[cur,names[cur]||'(unknown)']]:[]),...data.objects[type].map(o=>[o.id,o.name])];
+  if(f.type==='raw'||f.type==='other')return el('span',{class:'hint'},f.label+': '+(f.type==='other'?names[v]||'nothing':JSON.stringify(v??'default'))+' (can’t be changed here)');
+  if(f.type==='bool'){const i=el('input',{type:'checkbox',checked:!!v,'aria-label':label});i.onchange=()=>{set(i.checked);change()};return el('label',{},i,' '+f.label)}
+  if(f.type==='choice')return wrap(pick([...(f.options.some(o=>o[0]===v)?[]:[[v,'Choose…']]),...f.options],v,label,set));
+  if(f.type==='talk')return wrap(pick(talks().map((c,i)=>[i,(i+1)+'. '+c.name]),v,label,set));
+  if(f.type==='counter')return wrap(pick([['','Choose…'],...steps.filter(o=>o.kind==='CounterNode').map(o=>[o.key,title(o)])],v??'',label,x=>set(x||null)));
+  if(['ship','asset','object','place'].includes(f.type))return wrap(pick([[0,'Choose…'],...objects(f.type,v)],v,label,set));
+  if(f.type==='assets'||f.type==='places'){const type=f.type.slice(0,-1);return el('details',{open:!v.length},el('summary',{},f.label+': '+(v.map(x=>names[x]).join(', ')||'none yet')),el('div',{class:'row'},...objects(type).map(([id,name])=>{const i=el('input',{type:'checkbox',checked:v.includes(id),'aria-label':name+' in '+label});i.onchange=()=>{set(i.checked?[...v,id]:v.filter(x=>x!==id));change()};return el('label',{},i,' '+name)})))}
+  if(f.type==='people'){return el('details',{},el('summary',{},f.label+': '+(v.map(x=>form.people[x]).join(', ')||'none')),el('div',{class:'row'},...Object.entries(form.people).map(([id,name])=>{const i=el('input',{type:'checkbox',checked:v.includes(id),'aria-label':name+' in '+label});i.onchange=()=>{set(i.checked?[...v,id]:v.filter(x=>x!==id));change()};return el('label',{},i,' '+name)})))}
+  if(f.type==='text'||f.type==='words'){const i=el('input',{type:'text',value:f.type==='words'?v.join(', '):v,maxlength:form.limits.text,'aria-label':label,style:f.type==='words'?'width:10em':'width:32em;max-width:100%'});i.oninput=()=>{set(f.type==='words'?i.value.split(',').map(x=>x.trim()).filter(Boolean):i.value);touch()};i.onchange=change;return wrap(i)}
+  if(f.type==='numbers'){return el('span',{},f.label+' ',...v.map((x,n)=>{const i=el('input',{type:'number',min:f.min,max:f.max,step:'any',value:x,style:'width:5em','aria-label':label+', number '+(n+1)});i.onchange=()=>{if(i.value!==''&&i.checkValidity()){v[n]=Number(i.value);change()}};return i}))}
+  const i=el('input',{type:'number',min:f.min,max:f.max,step:f.type==='int'?1:'any',value:v,style:'width:7em','aria-label':label});
+  i.onchange=()=>{if(i.value===''||!i.checkValidity())return;set(Number(i.value));if([kind(s).outsBy,kind(s).insBy].includes(f.key)){for(const p in s.outs)if(!outs(s).includes(p))delete s.outs[p];for(const o of steps)for(const p in o.outs)if(o.outs[p][0]===s.key&&!ins(s).includes(o.outs[p][1]))delete o.outs[p]}change()};
+  return wrap(i,f.key==='TicksToWait'?el('span',{class:'hint'},' = '+rounds(v)):'')}
+ const kindPicker=()=>{const i=el('select',{'aria-label':'Kind of step to add'});for(const g of ['action','wait','trigger','flow'])i.append(el('optgroup',{label:{action:'Do something',wait:'Wait',trigger:'Start by itself',flow:'Branch and stop'}[g]},...Object.entries(kinds).filter(([,k])=>k.add&&k.group===g).map(([id,k])=>el('option',{value:id,selected:id===lastKind},k.label))));i.onchange=()=>{lastKind=i.value;drawPanel()};return i};
+ let lastKind='DisplayObjectiveNode';
+ function drawPanel(){
+  const s=by(chosen);if(!s){panel.replaceChildren();return}const k=kind(s),from=steps.flatMap(o=>Object.entries(o.outs).filter(([,to])=>to[0]===s.key).map(([p,to])=>[o,p,to[1]])),starts=kinds[lastKind].group==='trigger';
+  const note=el('input',{type:'text',value:s.note,maxlength:200,'aria-label':'Note on step '+number(s),placeholder:'Only you see this',style:'width:24em;max-width:100%'});note.oninput=()=>{s.note=note.value;touch()};note.onchange=change;
+  const keep=s.kind==='ScenarioStartingEventNode';
+  panel.replaceChildren(el('div',{class:'row'},el('strong',{},title(s)),el('span',{class:'hint'},groupName[k.group]),button('Remove step','Remove step '+number(s),()=>remove(s),keep,keep?'The script begins here.':'What led to it then leads to what came next.')),
+   k.help?el('p',{class:'hint'},k.help):'',...k.fields.filter(f=>live(s,f)).map(f=>el('div',{style:'margin:6px 0'},field(s,f))),el('div',{style:'margin:6px 0'},el('label',{},'Note ',note)),
+   el('div',{style:'margin:10px 0 4px'},el('strong',{},'Comes from'),...(from.length?from.map(([o,p,into])=>el('div',{},button(full(o).slice(0,70),'Go to step '+number(o),()=>select(o.key,true)),el('span',{class:'hint'},[portName(p)&&' '+portName(p),portName(into)&&' to '+portName(into)].filter(Boolean).join(',')))):[el('span',{class:'hint'},k.group==='trigger'?' Starts by itself':' Nothing leads here, so it never runs')])),
+   outs(s).length?el('div',{class:'row'},el('strong',{},'Leads to'),el('label',{},'New step ',kindPicker())):el('p',{class:'hint'},'Nothing comes after this step.'),
+   ...outs(s).map(p=>{const to=s.outs[p],t=to&&by(to[0]),what='step '+number(s)+(portName(p)?', '+p:''),targets=steps.filter(o=>o!==s&&ins(o).length);
+    return el('div',{class:'row',style:'margin:4px 0'},el('span',{style:'min-width:9em'},portName(p)||'Next'),pick([['','Nothing'],...targets.map(o=>[o.key,cut(full(o),70)])],to?to[0]:'','Target of '+what,v=>{if(v)s.outs[p]=[v,firstIn(by(v))];else delete s.outs[p]}),
+     t&&ins(t).length>1?pick(ins(t).map(i=>[i,'Input '+i]),to[1],'Input that '+what+' leads to',v=>{s.outs[p]=[to[0],v]}):'',t?button('Go','Go to the target of '+what,()=>select(t.key,true)):'',
+     button('Add new step here','Add new step at '+what,()=>insert(s,p,lastKind),starts,starts?'This kind starts by itself. Use “Add on its own”.':'What comes next now will follow the new step.'),
+     t?button('Do new step as well','Add branch at '+what,()=>branch(s,p,lastKind),starts,'Keeps what comes next now, and does the new step besides.'):'')}))}
+ function draw(){jump.replaceChildren(...steps.map(s=>el('option',{value:s.key,selected:s.key===chosen},cut(full(s),80))));drawMap();drawPanel()}
+ jump.onchange=()=>select(jump.value,true);
+ const card=el('div',{class:'card'},el('h3',{},'Script'),el('p',{class:'hint'},'This mission runs a script of '+steps.length+' steps. Each step leads to the next one: green starts by itself, orange waits for something, black or white does something at once, grey branches or stops. Drag the map to look around and a step to move it; its place has no effect in the game. To use a ship you have just added, save the mission first.'),
+  el('div',{class:'row'},el('label',{},'Step ',jump),button('−','Zoom out',()=>zoom(1.4)),button('+','Zoom in',()=>zoom(1/1.4)),button('Show all','Show the whole script',whole),button('Show step','Show the chosen step',()=>{view.w=1300;centre(by(chosen))}),button('Add on its own','Add the chosen kind of step without a link',()=>{const s=by(chosen),n=add(lastKind,s.x,s.y+90);chosen=n.key;change();centre(n)},false,'Adds the kind chosen under “New step”, linked to nothing yet.')),map,panel);
+ new ResizeObserver(frame).observe(map);draw();
+ return {card,redraw:draw,uses:i=>steps.some(s=>s.kind==='StartConversationNode'&&s.values.conversationIndex===i),
+  removed:i=>{for(const s of steps)if(s.kind==='StartConversationNode'&&s.values.conversationIndex>i)s.values.conversationIndex--;draw()},
+  edits(){return JSON.stringify(steps)===JSON.stringify(data.steps)?{}:{script:steps}}};
+}
 /* the Dialogue and Objectives cards of a mission. info: its "story", form: the "story" of the mission list, touch: called on every change.
    Returns {cards, edits(): what changed, or a message to show as {bad}} */
 function missionStory(info,form,touch){
@@ -5343,24 +5435,24 @@ function missionStory(info,form,touch){
    button('Add line','Add a line to '+what,()=>{rows.push({character:rows.at(-1)?.character||0,text:'',voice:''});redraw()},rows.length>=max.lines));
  }
  const moment=c=>({opening:'at the start',round:'in round '+c.value,objective:'when objective '+c.value+' starts',victory:'after victory',script:'when the mission’s script plays it',enemy:'when enemy '+c.value+' appears'}[c.when]);
- const opened=new Set();
+ const opened=new Set(),graph=info.script&&missionScript(info.script,form,()=>{touch();drawTalk()},()=>talk);
  function drawTalk(){
   const last=goals?-1:info.lastScripted;
   talkBox.replaceChildren(...talk.map((c,i)=>{const what='“'+c.name+'”',body=el('div',{}),head=el('summary',{}),label=()=>head.textContent=c.name+': '+moment(c)+' ('+c.lines.length+(c.lines.length===1?' line)':' lines)');label();
-   const options=[['opening','At the start'],['round','In a round'],...(goals?[['objective','When an objective starts']]:[]),['victory','After victory']];if(!options.some(o=>o[0]===c.when))options.push([c.when,moment(c)]);
-   const locked=!!c.lock,fixed=locked||c.index!==undefined&&c.index<=last;
+   const options=[['opening','At the start'],['round','In a round'],...(goals?[['objective','When an objective starts']]:[['script','When the script plays it']]),['victory','After victory']];if(!options.some(o=>o[0]===c.when))options.push([c.when,moment(c)]);
+   const locked=!!c.lock,used=graph?.uses(i),fixed=locked||used||c.index!==undefined&&c.index<=last;
    body.append(el('div',{class:'row'},el('label',{},'Plays ',choose(options,c.when,'When '+what+' plays',v=>{c.when=v;c.value=v==='objective'?goals[0].id:v==='round'?1:0;drawTalk()},locked)),
      c.when==='round'?el('label',{},'Round ',count(c.value,1,'Round of '+what,v=>{c.value=v;label()},locked)):'',
-     c.when==='objective'?choose(goals.map(g=>[g.id,goalName(g)]),c.value,'Objective of '+what,v=>{c.value=v;label()},locked):'',c.when==='objective'?tick(c.now,'Play at once, not before the next turn',v=>c.now=v):'',
-     button('Remove conversation','Remove '+what,()=>{talk.splice(i,1);drawTalk()},fixed,c.lock||(fixed?'The mission’s script counts the conversations after this one.':''))),
+     c.when==='objective'&&goals?choose(goals.map(g=>[g.id,goalName(g)]),c.value,'Objective of '+what,v=>{c.value=v;label()},locked):'',c.when==='objective'?tick(c.now,'Play at once, not before the next turn',v=>c.now=v):'',
+     button('Remove conversation','Remove '+what,()=>{talk.splice(i,1);graph?.removed(i);drawTalk()},fixed,c.lock||(used?'A step of the script plays it.':fixed?'The mission’s script counts the conversations after this one.':''))),
     c.lock?el('p',{class:'hint'},'The mission’s script plays this one, so it keeps its moment. The lines can change.'):'',c.cutscene?el('p',{class:'hint'},'A cutscene plays with this one. Its length does not follow the lines.'):'');
    lines(body,c.lines,info.conversations[c.index]?.lines||[],info.voices,what,drawTalk);
    const d=el('details',{class:'card',open:opened.has(c)},head,body);d.ontoggle=()=>d.open?opened.add(c):opened.delete(c);return d}),
-   button('Add conversation','Add conversation',()=>{const used=new Set(talk.filter(c=>c.when==='round').map(c=>c.value));let round=1;while(used.has(round))round++;const c={name:'New conversation '+(talk.filter(t=>t.index===undefined).length+1),when:'round',value:round,now:false,lines:[{character:0,text:'',voice:''}]};talk.push(c);opened.add(c);drawTalk()},talk.length>=max.conversations));
+   button('Add conversation','Add conversation',()=>{const used=new Set(talk.filter(c=>c.when==='round').map(c=>c.value));let round=1;while(used.has(round))round++;const c={name:'New conversation '+(talk.filter(t=>t.index===undefined).length+1),when:'round',value:round,now:false,lines:[{character:0,text:'',voice:''}]};talk.push(c);opened.add(c);drawTalk();graph?.redraw()},talk.length>=max.conversations));
  }
  function drawBrief(){briefBox.replaceChildren();if(brief.length)lines(briefBox,brief,info.briefing,[...new Set(info.briefing.map(l=>l.voice).filter(Boolean))],'the briefing',drawBrief);else briefBox.append(el('p',{class:'hint'},'This mission has no briefing.'))}
  function drawGoals(){
-  if(!goals){goalBox.replaceChildren(el('p',{class:'hint'},'This mission runs a script instead of an objective list, so its objectives can’t be changed here. For objectives of your own, start from a copy of a mission that has a list.'));return}
+  if(!goals)return;
   const next=(g,ends,word)=>[[ends,word],['nothing','Nothing: the mission goes on'],...goals.filter(o=>o!==g).map(o=>[o.id,'Start '+goalName(o)])];
   goalBox.replaceChildren(el('div',{class:'row'},el('label',{},'Can’t be won before round ',least)),
    el('p',{class:'hint'},'Ships that have not arrived yet don’t count as enemies left. When some arrive later, set this to the round the last ones arrive in.'),
@@ -5382,7 +5474,7 @@ function missionStory(info,form,touch){
  }
  const what=el('select',{'aria-label':'Kind of objective to add'},...form.newKinds.map((k,i)=>el('option',{value:i},k.label)));
  drawTalk();drawBrief();drawGoals();
- return {cards:[el('div',{class:'card'},el('h3',{},'Objectives'),el('p',{class:'hint'},'Objective 0 starts with the battle. Each one then starts the next, or ends the mission. An objective that nothing starts never appears.'),goalBox),
+ return {cards:[graph?graph.card:el('div',{class:'card'},el('h3',{},'Objectives'),el('p',{class:'hint'},'Objective 0 starts with the battle. Each one then starts the next, or ends the mission. An objective that nothing starts never appears.'),goalBox),
    el('div',{class:'card'},el('h3',{},'Dialogue'),el('p',{class:'hint'},'New text has no voice recording. The game shows such a line for 2 seconds, so the editor repeats a longer line until it can be read. Players who switched subtitles off won’t see it. New text is the same in every language.'),
     el('details',{class:'card'},el('summary',{},'Briefing before the battle ('+brief.length+' lines)'),briefBox),talkBox)],
   edits(){
@@ -5390,7 +5482,7 @@ function missionStory(info,form,touch){
    for(const [name,rows] of [['the briefing',brief],...talk.map(c=>['“'+c.name+'”',c.lines])])if(rows.some(l=>!l.text.trim()))return {bad:'Every line of '+name+' needs a text.'};
    if(goals?.some(g=>!g.text.trim()&&g.added))return {bad:'Every new objective needs a text.'};
    if(goals?.some(g=>(g.points||[]).some(p=>p.length!==2||p.some(v=>!Number.isFinite(v)))))return {bad:'Write waypoints as X,Z with a space between them, for example 500,-900 0,-2000.'};
-   if(!same(talk,info.conversations))out.conversations=talk;if(!same(brief,info.briefing))out.briefing=brief;
+   if(!same(talk,info.conversations))out.conversations=talk;if(!same(brief,info.briefing))out.briefing=brief;if(graph)Object.assign(out,graph.edits());
    if(goals){if(!same(goals,info.objectives))out.objectives=goals;if(Number(least.value)!==info.minRounds)out.minRounds=Number(least.value)}
    return out;
   }};
@@ -5458,7 +5550,7 @@ async function loadMissions(message,open){
    table.replaceChildren(...rows.map((r,i)=>{const n='enemy '+(i+1);
     const round=el('input',{type:'number',min:-1,max:200,step:1,value:r.round,style:'width:5em','aria-label':'Arrival round of '+n,disabled:r.waits});round.onchange=()=>{if(round.value!==''&&round.checkValidity()){r.round=Number(round.value);touch()}};
     return el('tr',{},el('td',{},String(i+1)),el('td',{title:r.name},shipName[r.type]||r.name,r.scripted?el('span',{class:'hint',title:'The mission’s objectives or script use this ship, so it has to stay.'},' (needed by the mission)'):''),
-     el('td',{},round,r.waits?el('span',{class:'hint'},' scripted'):''),el('td',{},pick(data.veterancy,r.veterancy,'Veterancy of '+n,v=>r.veterancy=v)),el('td',{},pick(data.difficulties,r.difficulty,'Lowest difficulty of '+n,v=>r.difficulty=v)),
+     el('td',{},round,m.story.script?(()=>{const i=el('input',{type:'checkbox',checked:!!r.waits,'aria-label':'The script brings in '+n});i.onchange=()=>{r.waits=i.checked;r.round=i.checked?0:-1;touch();draw()};return el('label',{title:'The ship arrives when a step “Bring in a ship next round” of the script names it'},' ',i,' by script')})():r.waits?el('span',{class:'hint'},' scripted'):''),el('td',{},pick(data.veterancy,r.veterancy,'Veterancy of '+n,v=>r.veterancy=v)),el('td',{},pick(data.difficulties,r.difficulty,'Lowest difficulty of '+n,v=>r.difficulty=v)),
      el('td',{style:'white-space:nowrap'},...(r.position?[0,2,1].map(k=>{const inp=el('input',{type:'number',step:'any',min:-20000,max:20000,value:Number(r.position[k].toFixed(1)),style:'width:6em','aria-label':['X','height','Z'][k]+' of '+n});inp.onchange=()=>{if(inp.value!==''&&inp.checkValidity()){r.position[k]=Number(inp.value);touch();drawMap()}};return inp}):[''])),
      el('td',{},el('button',{class:'sec',disabled:r.scripted||rows.length<2,title:r.scripted?'The mission’s objectives or script use this ship.':'',onclick:()=>{rows.splice(i,1);touch();draw()}},'Remove')))}));
    add.disabled=rows.length>=data.maxEnemies;drawMap();
@@ -5472,7 +5564,7 @@ async function loadMissions(message,open){
    if(bad){bad.reportValidity();msg.className='msg-bad';msg.textContent=bad.getAttribute('aria-label')+' needs a number from '+bad.min+' to '+bad.max+'.';return}
    const same=rows.length===m.enemies.length&&rows.every((r,i)=>JSON.stringify(r)===JSON.stringify(m.enemies[i])),edits={tylium:Number(tylium.value),rp:Number(rp.value),revision:m.revision};
    if(m.location!==999)edits.location=Number(where.value);
-   if(!same)edits.enemies=rows.map(r=>({...(r.object?{object:r.object}:{copy:r.copy}),round:r.round,veterancy:r.veterancy,difficulty:r.difficulty,...(r.position?{position:r.position}:{})}));
+   if(!same)edits.enemies=rows.map(r=>({...(r.object?{object:r.object}:{copy:r.copy}),round:r.round,...(m.story.script?{waits:!!r.waits}:{}),veterancy:r.veterancy,difficulty:r.difficulty,...(r.position?{position:r.position}:{})}));
    const extra=told.edits();if(extra.bad){msg.className='msg-bad';msg.textContent=extra.bad;return}Object.assign(edits,extra);
    save.disabled=true;msg.className='hint';msg.textContent='Saving…';
    try{const r=await api('/api/missions/save',{number,edits,fresh:fresh()});originalsUsed();await loadMissions('Saved. '+r.log.join(' | ')+(r.backup?' (backup: '+r.backup+')':''),number)}

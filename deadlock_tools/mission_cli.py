@@ -13,16 +13,19 @@
   conversation MISSION TALK [...] change when it plays: --when, --value, --now; TALK new adds one, --remove deletes it
   objectives MISSION [--json]     what the player has to do, and what winning or losing each objective leads to
   objective MISSION ID [...]      change an objective; ID new adds one (--kind), --remove deletes it
+  script MISSION [--json]         the steps of a mission's script: what starts, waits and happens, and what each leads to
+  step MISSION STEP [...]         change a step: --set, --lead, --note; STEP new adds one (--kind, --after), --remove deletes it
+  steps [KIND]                    kinds of step that can be added, with their fields
 
 MISSION is a number or scene name from `list`; ENEMY is its number from `show`; TALK is `briefing` or a number from
-`dialogue`; ID is a number from `objectives`. A line whose text changes loses its voice recording unless --voice keep. Changes go to the work folder, with
+`dialogue`; ID is a number from `objectives`; STEP is a number from `script`. Missions have either an objective list or a script. A line whose text changes loses its voice recording unless --voice keep. Changes go to the work folder, with
 backups, like the editor's Save mission. A copied mission is not part of any campaign until a campaign script uses it.
 """
 import argparse
 import json
 import sys
 
-from deadlock_tools import mission_story as story, missions as mis
+from deadlock_tools import mission_script, mission_story as story, missions as mis
 from deadlock_tools.commander_cli import _project
 
 ENEMY_KEYS = ("round", "veterancy", "difficulty")
@@ -50,7 +53,7 @@ def _round(value):
 
 
 def _enemy_options(parser):
-    parser.add_argument("--round", help="battle round the ship arrives in, or 'start'")
+    parser.add_argument("--round", help="battle round the ship arrives in, 'start', or 'script' to wait until a step of the mission's script brings it in")
     parser.add_argument("--veterancy", help="Standard, Elite or Command")
     parser.add_argument("--difficulty", help="lowest difficulty that has this ship: Easy, Normal, Hard or ExtraHard")
     parser.add_argument("--position", help="X,Y,Z on the battle map (Y is height); write --position=X,Y,Z when X is negative")
@@ -59,7 +62,9 @@ def _enemy_options(parser):
 def _enemy_values(args, overview):
     out = {}
     if args.round is not None:
-        out["round"] = mis.FROM_START if args.round.lower() == "start" else int(args.round)
+        out["waits"] = args.round.lower() == "script"
+        if not out["waits"]:
+            out["round"] = mis.FROM_START if args.round.lower() == "start" else int(args.round)
     if args.veterancy is not None:
         out["veterancy"] = _choice(overview["veterancy"], args.veterancy, "veterancy")
     if args.difficulty is not None:
@@ -108,7 +113,7 @@ def _print_dialogue(told):
 
 def _print_objectives(told):
     if told["objectives"] is None:
-        print("this mission runs a script instead of an objective list, so its objectives can't be changed here")
+        print("this mission runs a script instead of an objective list; see `missions script`")
         return
     names = {t["id"]: t["name"] for t in told["targets"]}
     print("earliest round to win: %d" % told["minRounds"])
@@ -192,7 +197,7 @@ def _objective_edit(args, mission):
     told = mission["story"]
     rows = told["objectives"]
     if rows is None:
-        raise ValueError("this mission runs a script instead of an objective list, so its objectives can't be changed here")
+        raise ValueError("this mission runs a script instead of an objective list; use `missions step`")
     if args.id == "new":
         if args.kind is None:
             raise ValueError("choose --kind: %s" % ", ".join(story.NEW_KINDS))
@@ -225,6 +230,168 @@ def _objective_edit(args, mission):
             raise ValueError("this mission has enemies 1 to %d" % len(mission["enemies"]))
         row["targets"] = [mission["enemies"][n - 1]["info"] for n in args.target]
     return {"objectives": rows}
+
+
+def _kind_name(kind):
+    return kind.rsplit(".", 1)[-1].removesuffix("Node")
+
+
+def _shown(field, value, names, told):
+    """a field's value as `script` prints it"""
+    kind = field["type"]
+    if kind in ("ship", "asset", "object", "place", "other"):
+        return names.get(value, "(none)")
+    if kind in ("assets", "places"):
+        return ", ".join(names.get(v, str(v)) for v in value)
+    if kind == "talk":
+        talks = told["conversations"]
+        return "%d (%s)" % (value + 1, talks[value]["name"]) if value < len(talks) else str(value + 1)
+    if kind == "bool":
+        return "yes" if value else "no"
+    return json.dumps(value) if isinstance(value, (list, dict)) else str(value)
+
+
+def _script_names(script):
+    return {**script["names"], **{row["id"]: row["name"] for rows in script["objects"].values() for row in rows}}
+
+
+def _print_script(told):
+    script = told["script"]
+    if script is None:
+        print("this mission has an objective list instead of a script; see `missions objectives`")
+        return
+    names = _script_names(script)
+    for row in script["steps"]:
+        info = mission_script.KINDS.get(row["kind"], {"label": row["kind"], "group": "?", "fields": []})
+        print("%4s  %-8s %s [%s]%s" % (row["key"], info["group"], info["label"], _kind_name(row["kind"]), "  // " + row["note"] if row["note"] else ""))
+        for field in info["fields"]:
+            if "only" not in field or row["values"][field["only"][0]] == field["only"][1]:
+                print("        %s = %s" % (field["key"], _shown(field, row["values"][field["key"]], names, told)))
+        for port, (target, into) in row["outs"].items():
+            print("        %s-> %s%s" % ("" if port == " " else port + " ", target, "" if into in (" ", "In") else ":" + into))
+
+
+def _print_kinds(text):
+    for kind, info in mission_script.KINDS.items():
+        if not info["add"] or text and text.lower() not in (kind + " " + info["label"]).lower():
+            continue
+        print("%-28s %-8s %s" % (_kind_name(kind), info["group"], info["label"]))
+        if text:
+            print("    %s" % info["help"]) if info["help"] else None
+            for field in info["fields"]:
+                more = " (%s)" % ", ".join(o[0] for o in field["options"]) if "options" in field else ""
+                print("    %-26s %s%s" % (field["key"], field["label"], more))
+            print("    leads on from: %s" % (", ".join("next" if p == " " else p for p in info["outs"]) or "numbered outputs" if info["outs"] or "outsBy" in info else "nothing"))
+
+
+def _field_value(field, text, script):
+    """the value of --set FIELD=TEXT"""
+    kind = field["type"]
+    if kind in ("ship", "asset", "object", "place"):
+        return 0 if text == "none" else _choice({row["id"]: row["name"] for row in script["objects"][kind]}, text, field["label"].lower())
+    if kind in ("assets", "places"):
+        rows = {row["id"]: row["name"] for row in script["objects"][kind[:-1]]}
+        return [_choice(rows, part.strip(), field["label"].lower()) for part in text.split(",") if part.strip()]
+    if kind == "bool":
+        return _yes(text)
+    if kind == "talk":
+        return int(text) - 1
+    if kind == "int":
+        return int(text)
+    if kind == "number":
+        return float(text)
+    if kind == "numbers":
+        return [float(v) for v in text.split(",")]
+    if kind in ("words", "people"):
+        return [v.strip() for v in text.split(",") if v.strip()]
+    return text
+
+
+def _pair(text, what):
+    left, sep, right = text.partition("=")
+    if not sep:
+        raise ValueError("write %s, not %r" % (what, text))
+    return left, right
+
+
+def _step_edit(args, told):
+    script = told["script"]
+    if script is None:
+        raise ValueError("this mission has an objective list instead of a script; use `missions objective`")
+    rows, new = script["steps"], args.step == "new"
+    index = {row["key"]: row for row in rows}
+    ports = lambda row: mission_script.ports(row["kind"], row["values"])
+
+    def step(key):
+        if key not in index:
+            raise ValueError("there is no step %r; choose 1 to %d" % (key, len(rows)))
+        return index[key]
+
+    def output(row, port):
+        outs = ports(row)[1]
+        port = " " if port == "next" else port
+        if port is None and len(outs) == 1 or port in outs:
+            return outs[0] if port is None else port
+        raise ValueError("step %s leads on from: %s; name one" % (row["key"], ", ".join("next" if p == " " else p for p in outs) or "nothing"))
+
+    def entry(text):
+        key, _sep, into = text.partition(":")
+        ins = ports(step(key))[0]
+        if not ins:
+            raise ValueError("nothing can lead to step %s: it starts by itself" % key)
+        return [key, into or (" " if " " in ins else "In" if "In" in ins else ins[0])]
+
+    if new:
+        if args.kind is None or args.remove:
+            raise ValueError("choose --kind; see `missions steps`")
+        kinds = {kind: info["label"] for kind, info in mission_script.KINDS.items() if info["add"]}
+        exact = [kind for kind in kinds if args.kind.lower() in (kind.lower(), _kind_name(kind).lower())]
+        kind = exact[0] if exact else _choice(kinds, args.kind, "kind of step")
+        row = {"key": "new", "kind": kind, "values": {f["key"]: f["default"] for f in mission_script.KINDS[kind]["fields"]}, "note": "", "x": 0, "y": 0, "outs": {}}
+    else:
+        if args.kind is not None or args.after is not None:
+            raise ValueError("--kind and --after are for a new step")
+        row = step(args.step)
+        if args.remove:                                          # what led to it now leads to what came next
+            following = next(iter(row["outs"].values()), None)
+            rows.remove(row)
+            for other in rows:
+                other["outs"] = {port: following if to[0] == row["key"] else to for port, to in other["outs"].items()}
+                other["outs"] = {port: to for port, to in other["outs"].items() if to and to[0] != row["key"]}
+            return {"script": rows}
+    fields = {field["key"].lower(): field for field in mission_script.KINDS.get(row["kind"], {"fields": []})["fields"]}
+    for text in args.set or []:
+        name, value = _pair(text, "--set FIELD=VALUE")
+        if name.lower() not in fields:
+            raise ValueError("this step has the fields: %s" % (", ".join(f["key"] for f in fields.values()) or "none"))
+        field = fields[name.lower()]
+        row["values"][field["key"]] = _field_value(field, value, script)
+    if new:
+        rows.append(row)
+        index["new"] = row
+        if args.after:
+            key, _sep, port = args.after.partition(":")
+            before = step(key)
+            port = output(before, port or None)
+            following = before["outs"].get(port)
+            into = entry("new")
+            before["outs"][port] = into
+            outs = ports(row)[1]
+            if following and outs:
+                row["outs"][outs[0]] = following
+            row["x"], row["y"] = before["x"] + 220, before["y"] + 60
+    for text in args.lead or []:
+        port, target = _pair(text, "--lead OUTPUT=STEP") if "=" in text else (None, text)
+        port = output(row, port)
+        if target == "none":
+            row["outs"].pop(port, None)
+        else:
+            row["outs"][port] = entry(target)
+    if args.note is not None:
+        row["note"] = args.note
+    if args.at is not None:
+        row["x"], row["y"] = (float(v) for v in args.at.split(","))
+    return {"script": rows}
 
 
 def main(argv=None):
@@ -301,8 +468,26 @@ def main(argv=None):
     p.add_argument("--countdown", metavar="yes|no", help="show the rounds left (waypoints, escort, defend)")
     p.add_argument("--first-loss", metavar="yes|no", help="defend or escort: fail when the first ship is lost instead of the last")
     p.add_argument("--remove", action="store_true")
+    p = sub.add_parser("script", help="show the steps of a mission's script")
+    p.add_argument("mission")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("steps", help="kinds of step that can be added")
+    p.add_argument("text", nargs="?", default="", metavar="KIND", help="show the fields of the kinds with this in their name")
+    p = sub.add_parser("step", help="change, add or remove a step of a script")
+    p.add_argument("mission")
+    p.add_argument("step", help="number from `script`, or new")
+    p.add_argument("--kind", help="kind of a new step, from `steps`")
+    p.add_argument("--after", metavar="STEP[:OUTPUT]", help="put a new step behind this one; what came next then follows the new step")
+    p.add_argument("--set", action="append", metavar="FIELD=VALUE", help="change a field; repeat for more. Ships go by name, lists have commas, conversations go by number")
+    p.add_argument("--lead", action="append", metavar="[OUTPUT=]STEP[:INPUT]", help="what the step leads to, or none")
+    p.add_argument("--note", help="a note for yourself")
+    p.add_argument("--at", metavar="X,Y", help="place on the editor's map; write --at=X,Y when X is negative")
+    p.add_argument("--remove", action="store_true", help="remove the step; what led to it then leads to what came next")
     args = ap.parse_args(argv)
     try:
+        if args.cmd == "steps":
+            _print_kinds(args.text)
+            return 0
         project = _project(args)
         overview = project.missions({"fresh": args.fresh})
         ships = {s["type"]: s["name"] for s in overview["ships"]}
@@ -341,6 +526,9 @@ def main(argv=None):
                 else:
                     (_print_dialogue if args.cmd == "dialogue" else _print_objectives)(told)
                 return 0
+            if args.cmd == "script":
+                print(json.dumps(mission["story"]["script"], indent=2)) if args.json else _print_script(mission["story"])
+                return 0
             edits = {"revision": mission["revision"]}
             enemies = [{"object": e["object"]} for e in mission["enemies"]]
             if args.cmd in ("enemy", "remove") and not 1 <= args.enemy <= len(enemies):
@@ -362,6 +550,8 @@ def main(argv=None):
                 enemies.append({"copy": source[0], **_enemy_values(args, overview)})
             elif args.cmd in ("line", "conversation"):
                 edits.update(_dialogue_edit(args, mission["story"]))
+            elif args.cmd == "step":
+                edits.update(_step_edit(args, mission["story"]))
             elif args.cmd == "objective":
                 edits.update(_objective_edit(args, mission))
             if args.cmd in ("enemy", "add", "remove"):

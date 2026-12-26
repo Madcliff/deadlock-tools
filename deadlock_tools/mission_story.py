@@ -5,7 +5,7 @@ Both sit in the `Scenario` component of the mission's scene (docs/game/mission-s
   * Conversations: each has a trigger (opening, a round, a new objective, victory, the mission's script) and lines, a
     line being a character, a text ID and the name of a voice recording.
   * MissionObjectives: a chain of objectives. Winning or losing one starts another, or ends the mission.
-    Missions with `useLegacyObjectiveSystem` off run a script graph instead; their objectives can't be edited here.
+    Missions with `useLegacyObjectiveSystem` off run a script graph instead: mission_script.py.
 
 The briefing before the battle is a conversation in WarRoomDataTables.StoryMissionInfo. The texts are rows of the
 `dialogue` and `mission` tables in resources.assets. A text is never changed under another mission's feet: a new text
@@ -16,13 +16,13 @@ import json
 import math
 import struct
 
-from deadlock_tools import level_tables as lt, localisation, shipdb as sd
+from deadlock_tools import level_tables as lt, localisation, mission_script, shipdb as sd
 
 CHARACTERS = {0: "Helena Agathon", 1: "Clothos", 2: "Lucinda Cain", 3: "Sinon Quade", 4: "Sherman Cottle", 5: "Marcus Thoon", 6: "Samantha Agathon",
               7: "Clothos (not identified)", 8: "Wenutu", 9: "Prince Stefan", 10: "The Herald", 11: "Jubas Sarkis", 12: "Crew", 13: "Silas Nash",
               14: "Alex Singh", 15: "Eleanor Larsen", 16: "Lachesis", 17: "Atropos", 18: "Helena Agathon (digital)", 19: "Lucinda Cain (injured)"}
 WHEN = {0: "opening", 1: "objective", 2: "round", 3: "enemy", 4: "victory", 5: "script"}       # ConversationTrigger.TriggerType
-CAN_SET = ("opening", "round", "objective", "victory")
+CAN_SET = ("opening", "round", "objective", "victory", "script")
 KINDS = {0: "Destroy all enemies", 1: "Reach waypoints", 2: "Escort", 3: "Destroy one target", 4: "Defend", 5: "Destroy targets", 6: "Hold a zone",
          7: "Evacuate", 8: "Board a target", 9: "Special script", 10: "Destroy structures", 11: "Board the flagship", 12: "Secure satellites",
          13: "Jump out", 14: "Stay undetected", 15: "Intercept munitions", 16: "Destroy marked ships", 17: "Secure the network"}
@@ -123,7 +123,7 @@ class Story:
     def conversation_lock(self, index):
         """why this conversation has to stay as it is, or an empty string"""
         row = self.tree["Conversations"][index]
-        if index in self.graph or row["Trigger"]["TriggerType"] == 5 or row["ConversationId"].lower() in self.script_names:
+        if index in self.graph or self.listed and row["Trigger"]["TriggerType"] == 5 or row["ConversationId"].lower() in self.script_names:
             return "the mission's script plays it"
         return ""
 
@@ -286,7 +286,7 @@ def read(S, files, info, scene, ships=None):
     return {"conversations": [{"index": n, "name": row["ConversationId"], "when": WHEN[row["Trigger"]["TriggerType"]], "value": row["Trigger"]["TriggerData"],
                                "now": bool(row["AlwayPlayImmediately"]), "cutscene": bool(row["CinematicSequence"][1][1]), "lock": story.conversation_lock(n),
                                "lines": _read_lines(row["Lines"], texts)} for n, row in enumerate(story.tree["Conversations"])],
-            "lastScripted": max(story.graph, default=-1), "briefing": _read_lines(briefing, texts), "objectives": objectives,
+            "script": None if listed else mission_script.read(scene, texts), "lastScripted": max(story.graph, default=-1), "briefing": _read_lines(briefing, texts), "objectives": objectives,
             "minRounds": story.tree["MinimumRounds"], "targets": [{"id": pid, "name": name, "enemy": pid in candidates} for pid, name in {**names, **candidates}.items()],
             "voices": sorted({line["VoiceAssetId"] for row in story.tree["Conversations"] for line in row["Lines"] if line["VoiceAssetId"]})}
 
@@ -294,16 +294,21 @@ def read(S, files, info, scene, ships=None):
 def choices():
     """what the forms offer"""
     return {"characters": CHARACTERS, "kinds": KINDS, "newKinds": [{"id": key, "kind": kind, "label": NEW_LABELS[key]} for key, kind in NEW_KINDS.items()],
-            "timeLimit": list(TIME_LIMIT), "hold": list(HOLD), "deadline": list(DEADLINE),
+            "timeLimit": list(TIME_LIMIT), "hold": list(HOLD), "deadline": list(DEADLINE), "steps": mission_script.catalogue(), "people": dict(zip(mission_script.WHO, CHARACTERS.values())), "branches": mission_script.MAX_BRANCHES,
             "limits": {"text": MAX_TEXT, "lines": MAX_LINES, "conversations": MAX_CONVERSATIONS, "objectives": MAX_OBJECTIVES, "rounds": MAX_ROUNDS}}
 
 
 # --------------------------------------------------------------------------- editing
 def apply(S, files, info, scene, edits):
-    """edits: any of "conversations", "objectives" (each the whole new list), "minRounds" and "briefing" (lines).
+    """edits: any of "conversations", "objectives", "script" (each the whole new list), "minRounds" and "briefing" (lines).
     Returns (new scene bytes, new briefing lines or None, {other file: bytes}, log)"""
     story, texts, log = Story(S, scene), Texts(files, info["EnvironmentName"]), []
-    tree = copy.deepcopy(story.tree)
+    tree, scripts = copy.deepcopy(story.tree), {}
+    if edits.get("script") is not None:                          # first: it decides which conversations have to stay
+        talks = len(tree["Conversations"] if edits.get("conversations") is None else edits["conversations"])
+        scripts = mission_script.apply(scene, edits["script"], texts, talks, log)
+        for body in scripts.values():
+            story.graph = _graph_conversations(body)
     if edits.get("minRounds") is not None:
         if not story.listed:
             raise ValueError("this mission runs a script, which decides when it can be won")
@@ -333,9 +338,12 @@ def apply(S, files, info, scene, edits):
     data, body = scene.data, story.body[:lt.HEADER] + _pack(S, tree) + story.body[story.end:]
     if body != story.body:
         data = sd.resize_object(data, scene.scenario, body)
+    for pid, new in scripts.items():
+        data = sd.resize_object(data, pid, new)
+    if data != scene.data:
         after = type(scene)(S, scene.scripts, data)
         if Story(S, after).tree != lt.plain(_parse(S, body)[0]) or after.objects.keys() != scene.objects.keys() or any(
-                pid != scene.scenario and after.body(pid) != scene.body(pid) for pid in scene.objects):
+                pid != scene.scenario and after.body(pid) != scripts.get(pid, scene.body(pid)) for pid in scene.objects):
             raise ValueError("the edited mission did not read back; nothing was written")
     return data, briefing, texts.save(), log
 
@@ -385,7 +393,7 @@ def _edit_conversations(story, rows, texts, ids, log):
             log.append("changed %s" % what)
     for kind, value, what in fresh:
         same = [row for row in out if row["Trigger"]["TriggerType"] == kind and (kind in (0, 4) or row["Trigger"]["TriggerData"] == value)]
-        if len(same) > 1:
+        if len(same) > 1 and kind != 5:
             raise ValueError("%s: the game plays only one conversation %s" % (what, {0: "at the opening", 4: "on victory", 2: "in round %d" % value}.get(
                 kind, "for objective %d" % value)))
     return out
@@ -398,8 +406,9 @@ def _trigger(row, old, story, ids, what):
     value = row.get("value") or 0
     if WHEN.get(old["TriggerType"]) == when and (value == old["TriggerData"] or when in ("opening", "victory", "script")):
         return old
-    if when not in CAN_SET:
-        raise ValueError("%s: choose when it plays (%s)" % (what, ", ".join(CAN_SET)))
+    offered = [name for name in CAN_SET if name != ("script" if story.listed else "objective")]
+    if when not in offered and when != "objective":
+        raise ValueError("%s: choose when it plays (%s)" % (what, ", ".join(offered)))
     if when == "round":
         value = lt.number(value, "int", 1, MAX_ROUNDS, "%s: round" % what)
     elif when == "objective":
