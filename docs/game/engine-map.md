@@ -10,6 +10,7 @@ Everything here was read from the unmodified GOG 1.5.113 build. The vanilla `Ass
 | [engine-campaign.md](engine-campaign.md) | Campaign script, war room turn, battle queue, resource missions, officers |
 | [custom-campaigns.md](custom-campaigns.md) | How campaigns are stored, and what a test campaign showed |
 | [mission-story.md](mission-story.md) | Mission dialogue and objectives, and what the editor does with them |
+| [mission-scripts.md](mission-scripts.md) | The scripts (FlowCanvas graphs) of 34 missions: storage, how they run, kinds of step |
 | [engine-data-and-saves.md](engine-data-and-saves.md) | Level files, tables, bundles, text, config and save files |
 | [engine-multiplayer.md](engine-multiplayer.md) | Multiplayer, skirmish, survival |
 | [engine-presentation.md](engine-presentation.md) | UI, input, cameras, audio, tutorials, achievements |
@@ -162,7 +163,7 @@ The scene and component lists come from the level files. In this build a `MonoBe
 - `UnityPlayer.dll` and the other native DLLs were not reversed. Only how the game uses them is described.
 - Many small UI widgets, visual effects and AI goals are only in the index, not described.
 - The index places obfuscated types by who uses them. That is a guess, and 89 tiny types could not be placed.
-- FlowCanvas mission graphs are stored as data. The nodes are listed, but the graph of each mission was not written out.
+- FlowCanvas mission graphs are stored as data. [mission-scripts.md](mission-scripts.md) describes them, and `deadlock missions script` prints one, but the graph of each mission was not written out.
 - Values set in level files or prefabs are quoted only where a page says so. Defaults in code can be overridden there.
 - Decoy detection cannot see calls made by reflection or from UI events with renamed targets, so a real method could be marked as a decoy.
 - Nothing here was tested in a running game. It comes from reading code and data.

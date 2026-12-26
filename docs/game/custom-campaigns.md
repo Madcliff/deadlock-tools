@@ -145,5 +145,5 @@ The stock "build ships" tutorial appeared with `story_mission_3` and blocked End
 | `cylonFleets` on and off, in a campaign made here | Works: on, they build, move and attack; off, none appear |
 | A campaign of 29 missions | Missions 1 and 2 open and play their first turn. The other 27 are **not tested** |
 | Changed objectives or dialogue ([mission-story.md](mission-story.md)), or map, in a copy | **Not tested** |
-| Missions with a FlowCanvas graph instead of an objective list | **Not tested** |
+| Missions with a script instead of an objective list, unchanged or edited ([mission-scripts.md](mission-scripts.md)) | **Not tested** |
 | A mission built from nothing | **Not tested** |

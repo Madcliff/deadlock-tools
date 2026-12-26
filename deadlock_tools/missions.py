@@ -22,7 +22,7 @@ import re
 import struct
 import sys
 
-from deadlock_tools import level_tables as lt, mission_story as story, shipdb as sd
+from deadlock_tools import level_tables as lt, mission_script, mission_story as story, shipdb as sd
 
 TABLE_LEVELS = ("level5", "level85")
 MENU_LEVEL = "level3"                    # main menu: its copy of the campaign scripts is the one the game keeps
@@ -30,7 +30,7 @@ FROM_START = -1                          # RoundToSpawn of a ship that is there 
 DYNAMIC_LOCATION = 999                   # the campaign script picks the place (Ghost Fleet, Armistice)
 MAX_ENEMIES = 40                         # the largest stock mission has 30
 MAX_COORDINATE = 20000
-STORY_EDITS = ("conversations", "briefing", "objectives", "minRounds")
+STORY_EDITS = ("conversations", "briefing", "objectives", "minRounds", "script")
 CAMPAIGNS = {0: "Deadlock", 1: "The Broken Alliance", 2: "Sin and Sacrifice", 3: "Resurrection", 4: "Ghost Fleet Offensive", 5: "Armistice"}
 SCENE_NAME = re.compile(r"[a-z][a-z0-9_]{2,39}", re.ASCII)
 _DATA_FILE = re.compile(r"level\d+|sharedassets\d+\.assets|resources\.assets|globalgamemanagers(\.assets)?")
@@ -123,6 +123,7 @@ class Scene:
         if self.scenario is None:
             raise ValueError("this scene has no Scenario component, so it is not a mission")
         self.tree, self.rest = _prefix(S, "Scenario", self.body(self.scenario), "Enemies")
+        self.has_graph = any(self.kind(p) == "FlowScript" for p in self.objects)      # then the graph shows which ships it uses
         self.ships = [self._ship(entry) for entry in self.tree["Enemies"]]
 
     def body(self, pid):
@@ -156,7 +157,7 @@ class Scene:
         info = pid and _prefix(self.S, "ShipInfo", self.body(pid), "ShipId")[0]
         position = [float("%.7g" % v) for v in struct.unpack_from("<3f", self.body(parts[0]), 28)]
         return {"object": go, "info": pid, "name": self.name(go), "type": info and info["ShipType"], "position": position,
-                "scripted": bool(entry["WaitForObjectiveEvent"])}
+                "scripted": bool(entry["WaitForObjectiveEvent"]) and not self.has_graph}
 
     def subtree(self, go):
         """path ids of a ship object with everything below it"""
@@ -344,6 +345,15 @@ def _enemy_values(S, row, what):
     return out
 
 
+def _arrival(scene, entry, row, what):
+    """set or clear "waits": the ship is not there until a step of the mission's script brings it in"""
+    if row.get("waits") is not None and bool(row["waits"]) != bool(entry["WaitForObjectiveEvent"]):
+        if not scene.has_graph:
+            raise ValueError("%s: only a mission with a script can bring ships in by script; choose a round instead" % what)
+        entry.update(WaitForObjectiveEvent=bool(row["waits"]), RoundToSpawn=0 if row["waits"] else row.get("round", FROM_START))
+    return entry
+
+
 def _position(row, what):
     if len(row) != 3:
         raise ValueError("%s: a position has three numbers" % what)
@@ -352,7 +362,7 @@ def _position(row, what):
 
 def apply(S, files, number, edits, tools=None):
     """edits: {"location", "tylium", "rp", "enemies": [{"object": path id} or {"copy": [scene, index]}, each with optional
-    "round", "veterancy", "difficulty", "position"], "conversations", "briefing", "objectives", "minRounds" (all four:
+    "round", "waits", "veterancy", "difficulty", "position"], "conversations", "briefing", "objectives", "minRounds", "script" (these five:
     mission_story.apply), "revision"}. `enemies` is the whole new list, in order.
     tools: (UnityPy, TypeTreeGenerator, Managed folder, BSG_Data folder), needed to add ships.
     Returns ({file: bytes}, log)."""
@@ -398,7 +408,8 @@ def apply(S, files, number, edits, tools=None):
             log += lines
     if new != data:
         out[name] = new
-        log += _arrival_note(story.Story(S, Scene(S, scripts, new)))
+        scene = Scene(S, scripts, new)
+        log += _arrival_note(story.Story(S, scene)) + _waiting_note(scene)
     return out, log
 
 
@@ -409,6 +420,16 @@ def _arrival_note(told):
         return ["note: ships arrive up to round %d, but the mission can be won from round %d by destroying the ships that are there" % (
             last, told.tree["MinimumRounds"])]
     return []
+
+
+def _waiting_note(scene):
+    """ships that wait for the script although no step brings them in"""
+    script = mission_script.of(scene)
+    if script is None:
+        return []
+    brought = {row["values"]["Ship"] for row in mission_script.steps(script) if row["kind"] == "SpawnShipNextRoundNode"}
+    return ["note: %s waits for the script, but no step “Bring in a ship next round” names it yet" % ship["name"]
+            for ship, entry in zip(scene.ships, scene.tree["Enemies"]) if entry["WaitForObjectiveEvent"] and ship["info"] not in brought]
 
 
 def _beside(scene, adding):
@@ -440,7 +461,7 @@ def _edit_enemies(S, files, scene_name, data, rows, tools):
     for row in rows:
         if "object" in row:
             ship, old = current[row["object"]]
-            entry = {**copy.deepcopy(old), **_enemy_values(S, row, ship["name"])}
+            entry = _arrival(scene, {**copy.deepcopy(old), **_enemy_values(S, row, ship["name"])}, row, ship["name"])
             if entry != old:
                 log.append("changed %s" % ship["name"])
             if row.get("position") is not None and ship["position"] is not None:
@@ -463,6 +484,7 @@ def _edit_enemies(S, files, scene_name, data, rows, tools):
             taken.add(label)
             entry = copy.deepcopy(donor.tree["Enemies"][index])
             entry.update({"RoundToSpawn": FROM_START, "WaitForObjectiveEvent": False, "CameraMovementName": ""}, **_enemy_values(S, row, label))
+            entry = _arrival(scene, entry, row, label)
             position = _position(row["position"], label) if row.get("position") is not None else _beside(scene, adding)
             adding.append((donor, ship["object"], label, position, entry))
             log.append("added %s (copied from %s)" % (label, source))

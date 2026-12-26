@@ -7,7 +7,7 @@ Both are in the `Scenario` component of the mission's scene, after the ships ([c
 | Missions | Objectives | Can be edited |
 |---|---|---|
 | 1 to 26, and 28 | `MissionObjectives`, a list | Yes |
-| The other 34 | A FlowCanvas graph (`FlowScript`, JSON in the scene) | No |
+| The other 34 | A script: a FlowCanvas graph, JSON in the scene | Yes, as steps: [mission-scripts.md](mission-scripts.md) |
 
 Dialogue is the same list in all 61.
 
@@ -69,5 +69,5 @@ The editor changes every objective's text, links, rounds and options, but not it
 
 ## Not covered
 
-- Graph objectives. To write objectives, start from a copy of a mission with a list.
+- Turning a list into a script, or the other way round. Start from a copy of a mission that has what you want.
 - New recordings, cutscenes and camera moves.

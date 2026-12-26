@@ -343,7 +343,7 @@ respecs and AI promotions.
 | `show MISSION [--json]` | One mission and its numbered enemy ships. `MISSION` is a number or a scene name. |
 | `ships`, `locations` | Ship types that can be added, and places on the campaign map. |
 | `set MISSION [--location PLACE] [--tylium N] [--rp N] [--min-rounds N]` | Location, rewards, and the earliest round in which the mission can be won. Ghost Fleet Offensive and Armistice pick locations in their scripts, so those can't be set. |
-| `enemy MISSION ENEMY [--round N\|start] [--veterancy V] [--difficulty D] [--position X,Y,Z]` | Change one enemy ship. `--difficulty` is the lowest difficulty that has the ship. Write `--position=X,Y,Z` when X is negative. |
+| `enemy MISSION ENEMY [--round N\|start\|script] [--veterancy V] [--difficulty D] [--position X,Y,Z]` | Change one enemy ship. `--difficulty` is the lowest difficulty that has the ship. Write `--position=X,Y,Z` when X is negative. `--round script` makes the ship wait for a script step that brings it in. |
 | `add MISSION SHIP [--from SCENE:N]` | Add an enemy ship, with the options of `enemy`. It is a copy of a ship in some mission and brings that ship's loadout. Needs the `ui-assets` support, which the downloads include. |
 | `remove MISSION ENEMY` | Remove an enemy ship. Refused for ships the mission's objectives or script use. |
 | `copy MISSION SCENE [--title T]` | Add a copy as a new mission with its own scene file. The game offers it only once a campaign script uses it. |
@@ -352,8 +352,13 @@ respecs and AI promotions.
 | `conversation MISSION TALK [--when opening\|round\|objective\|victory] [--value N] [--now yes\|no] [--remove]` | Change when a conversation plays. `TALK` `new` adds one, with `--name`, `--text` and `--character` for its first line. |
 | `objectives MISSION [--json]` | The objectives and what each leads to. |
 | `objective MISSION ID [options] [--remove]` | Change an objective. `ID` `new` adds one, with `--kind eliminate\|waypoints\|survive\|destroy`. |
+| `script MISSION [--json]` | The numbered steps of the mission's script and what each leads to. |
+| `steps [KIND]` | The kinds of step, or one kind's fields and outputs. |
+| `step MISSION STEP [options] [--remove]` | Change a step. `STEP` `new` adds one, with `--kind`. |
 
 Options of `objective`: `--text`, `--success ID|win|nothing`, `--failure ID|lose|nothing`, `--with ID|none`, `--round N`, `--rounds N`, `--deadline N`, `--zone RADIUS`, `--points "X,Z X,Z"`, `--target ENEMY...`, and `--shown`, `--countdown`, `--first-loss` with `yes` or `no`. Objectives can be changed in missions 1 to 26 and 28 and in copies of them; the others run a script. See [mission dialogue and objectives](game/mission-story.md).
+
+Options of `step`: `--kind KIND` and `--after STEP[:OUTPUT]` for a new step, `--set FIELD=VALUE` (repeat for more), `--lead [OUTPUT=]STEP[:INPUT]|none`, `--note TEXT`, `--at X,Y`. Removing a step links what led to it to what came next. Numbers can shift after a removal, so run `script` again. See [mission scripts](game/mission-scripts.md).
 
 A mission shared by two campaigns changes in both. A battle saved before the change keeps its ships. Don't use a copied mission in one of the game's own campaigns: its number is above 61, which would unlock every ship.
 
@@ -365,6 +370,8 @@ python -m deadlock_tools missions copy 4 my_mission_1 --title "Ambush at Scorpia
 python -m deadlock_tools missions line my_mission_1 1 1 --text "They were waiting for us." --character Clothos
 python -m deadlock_tools missions objective my_mission_1 new --kind survive --rounds 6 --text "Hold out for 6 rounds"
 python -m deadlock_tools missions objective my_mission_1 0 --success 1
+python -m deadlock_tools missions script 45
+python -m deadlock_tools missions step 45 new --kind WaitForTicks --after 1 --set TicksToWait=240
 ```
 
 ### Campaigns of your own

@@ -142,11 +142,13 @@ Commander rank extension reports the first rank that exceeds the XP limit. A gro
 | **Add enemy ship** (19 ship types), **Remove** | Save mission | `/api/missions/save` → `missions add`, `missions remove` |
 | Objectives card: earliest round to win | Save mission | `/api/missions/save` → `missions set --min-rounds` |
 | — text, on success, on failure, starts together, rounds, deadline, start round, zone, waypoints, targets, shown, rounds left, first loss; **Add objective** (4 kinds), **Remove** | Save mission | `/api/missions/save` → `missions objective` |
+| Enemy ship **by script** (missions with a script) | Save mission | `/api/missions/save` → `missions enemy --round script` |
+| Script card (missions with a script): map of the steps; a step's fields, note, place and what it leads to; **Add new step here**, **Do new step as well**, **Add on its own**, **Remove step** | Save mission | `/api/missions/save` → `missions step` |
 | Dialogue card: briefing and conversation lines: character, recording, text, order (↑ ↓), **Add line**, **Remove** | Save mission | `/api/missions/save` → `missions line` |
 | — when a conversation plays, play at once; **Add conversation**, **Remove conversation** | Save mission | `/api/missions/save` → `missions conversation` |
 | Copy this mission (scene name, title) | **Copy mission** (immediate) | `/api/missions/copy` → `missions copy` |
 
-`missions ships` and `missions locations` list what the two selection boxes offer. `missions dialogue` and `missions objectives` show what the two cards show. On the command line, move a line by removing it and adding it with `--before`.
+`missions ships` and `missions locations` list what the two selection boxes offer. `missions dialogue`, `missions objectives` and `missions script` show what the cards show, and `missions steps` lists the kinds of step. On the command line, move a line by removing it and adding it with `--before`.
 
 ## Campaigns
 
